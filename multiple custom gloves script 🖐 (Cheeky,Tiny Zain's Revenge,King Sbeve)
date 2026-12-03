@@ -1,0 +1,2437 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+local CoreGui = game:GetService("CoreGui")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local plr = Players.LocalPlayer
+local leaderstats = plr:WaitForChild("leaderstats")
+
+local function GetGloveStat()
+	return leaderstats:FindFirstChild("Glove") or leaderstats:WaitForChild("Glove")
+end
+
+local function ForceLeaderboardGloveName(displayName)
+	task.spawn(function()
+		local stat = GetGloveStat()
+		if stat then
+			stat.Value = displayName
+		end
+		task.wait(0.15)
+		stat = GetGloveStat()
+		if stat and stat.Value ~= displayName then
+			stat.Value = displayName
+		end
+	end)
+end
+
+local function TriggerAbilityKeyE()
+	pcall(function()
+		if VirtualInputManager then
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+			task.wait(0.06)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+		end
+	end)
+end
+
+-- Storage room base CFrame and side-by-side offsets so stands do not overlap
+local STORAGE_ROOM_BASE_CF = CFrame.new(17906.281, -128.5, -3542.889) * CFrame.Angles(math.rad(180), math.rad(90), 0)
+local STAND_OFFSETS = {
+	TinyZain = CFrame.new(-8, 0, 0),
+	CheekyRevival = CFrame.new(0, 0, 0),
+	WalkingMegarock = CFrame.new(8, 0, 0),
+}
+local TELEPORT_CF = CFrame.new(-1309.23267, 328.217407, 3.51514196, 0.00304586906, 1.39179264e-07, 0.999995351, -2.26006297e-10, 1, -1.39179221e-07, -0.999995351, 1.97916433e-10, 0.00304586906)
+
+--------------------------------------------------------------------------------
+-- SHARED STAND, TOOL & EFFECT HELPERS
+--------------------------------------------------------------------------------
+
+local function RecreateStorageModel(modelName, gloveSource, standSource, offsetCF)
+	local existing = Workspace:FindFirstChild(modelName)
+	if existing then
+		existing:Destroy()
+	end
+
+	local model = Instance.new("Model")
+	model.Name = modelName
+	model.Parent = Workspace
+
+	local glove = gloveSource:Clone()
+	local stand = standSource:Clone()
+
+	glove.Parent = model
+	stand.Parent = model
+
+	local existingClick = glove:FindFirstChildOfClass("ClickDetector")
+	if existingClick then
+		existingClick:Destroy()
+	end
+
+	model:PivotTo(STORAGE_ROOM_BASE_CF * (offsetCF or CFrame.identity))
+	return model, glove, stand
+end
+
+local function ApplyStandVisualTheme(model, glove, stand, theme)
+	if not theme then return end
+
+	if theme.GloveColor then
+		for _, desc in ipairs(glove:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				desc.Color = theme.GloveColor
+				if theme.GloveMaterial then desc.Material = theme.GloveMaterial end
+			end
+		end
+		if glove:IsA("BasePart") then
+			glove.Color = theme.GloveColor
+			if theme.GloveMaterial then glove.Material = theme.GloveMaterial end
+		end
+	end
+
+	if theme.PedestalColor and stand then
+		for _, desc in ipairs(stand:GetDescendants()) do
+			if desc:IsA("BasePart") and desc.Name ~= "SlapsInfoPart" then
+				desc.Color = theme.PedestalColor
+				if theme.PedestalMaterial then desc.Material = theme.PedestalMaterial end
+			end
+		end
+	end
+
+	if theme.HighlightColor then
+		local existingHighlight = glove:FindFirstChild("CustomStandHighlight")
+		if existingHighlight then existingHighlight:Destroy() end
+
+		local hl = Instance.new("Highlight")
+		hl.Name = "CustomStandHighlight"
+		hl.FillColor = theme.HighlightFillColor or theme.GloveColor or theme.HighlightColor
+		hl.OutlineColor = theme.HighlightColor
+		hl.FillTransparency = theme.FillTransparency or 0.45
+		hl.OutlineTransparency = theme.OutlineTransparency or 0.1
+		hl.Parent = glove
+	end
+
+	if theme.PointLightColor then
+		local existingLight = glove:FindFirstChild("CustomStandLight")
+		if existingLight then existingLight:Destroy() end
+
+		local light = Instance.new("PointLight")
+		light.Name = "CustomStandLight"
+		light.Color = theme.PointLightColor
+		light.Brightness = theme.LightBrightness or 1.5
+		light.Range = theme.LightRange or 8
+		light.Parent = glove
+	end
+end
+
+local function CustomizeStandBanner(stand, config)
+	local desc = stand:FindFirstChild("GloveDesc")
+	local outline = desc and desc:FindFirstChild("DescOutline")
+	local frame = outline and outline:FindFirstChild("DescFrame")
+
+	if frame then
+		local nameLbl = frame:FindFirstChild("Name")
+		local powerLbl = frame:FindFirstChild("Power")
+		local speedLbl = frame:FindFirstChild("Speed")
+		local abilityLbl = frame:FindFirstChild("Ability")
+		local abilityTypeLbl = frame:FindFirstChild("AbilityType")
+
+		if nameLbl and config.NameText then nameLbl.Text = config.NameText end
+		if powerLbl and config.PowerText then powerLbl.Text = config.PowerText end
+		if speedLbl and config.SpeedText then speedLbl.Text = config.SpeedText end
+		if abilityLbl and config.AbilityText then abilityLbl.Text = config.AbilityText end
+		if abilityTypeLbl and config.AbilityTypeText then abilityTypeLbl.Text = config.AbilityTypeText end
+
+		for _, child in ipairs(frame:GetChildren()) do
+			if child:IsA("TextLabel") then
+				if config.Font then child.Font = config.Font end
+				if config.TextColor then child.TextColor3 = config.TextColor end
+			end
+		end
+	end
+
+	local slapsInfo = stand:FindFirstChild("SlapsInfoPart")
+	local surfaceGui = slapsInfo and slapsInfo:FindFirstChild("SurfaceGui")
+	local reqLabel = surfaceGui and surfaceGui:FindFirstChild("TextLabel")
+	if reqLabel and config.RequirementText then
+		reqLabel.Text = config.RequirementText
+	end
+end
+
+local function FindCheekyFaceTextureId()
+	local containers = { ReplicatedStorage, Workspace, CoreGui }
+	for _, root in ipairs(containers) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("Decal") or desc:IsA("Texture") then
+				local tex = tostring(desc.Texture or "")
+				if tex ~= "" and tex ~= "rbxassetid://0" then
+					local lowerName = string.lower(desc.Name)
+					local lowerParent = desc.Parent and string.lower(desc.Parent.Name) or ""
+					if lowerName:find("cheeky") or lowerName:find("grin") or lowerName:find("face") or lowerName:find("smile")
+						or lowerParent:find("cheeky") or lowerParent:find("grin") or lowerParent:find("face") then
+						return tex
+					end
+				end
+			end
+		end
+	end
+	return "rbxassetid://12420809044"
+end
+
+local function WeldPartsToPrimary(model, primaryPart)
+	if not model or not primaryPart or not primaryPart:IsA("BasePart") then return end
+	primaryPart.Anchored = true
+
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("BasePart") and desc ~= primaryPart then
+			desc.Anchored = true
+			if not desc:FindFirstChild("CheekyStandWeld") then
+				local weld = Instance.new("WeldConstraint")
+				weld.Name = "CheekyStandWeld"
+				weld.Part0 = primaryPart
+				weld.Part1 = desc
+				weld.Parent = desc
+			end
+		end
+	end
+end
+
+local function ApplyCheekyStandAppearance(glove, stand)
+	local faceTextureId = FindCheekyFaceTextureId()
+	local blueZanyColor = Color3.fromRGB(45, 115, 225)
+	local mainGlovePart = glove:IsA("BasePart") and glove or glove:FindFirstChildWhichIsA("BasePart", true)
+
+	local function stylePartWithCheekyFace(part)
+		if not part or not part:IsA("BasePart") then return end
+		part.Color = Color3.fromRGB(102, 148, 152)
+		part.Material = Enum.Material.SmoothPlastic
+		part.Transparency = 0
+		part.Anchored = true
+
+		for _, existing in ipairs(part:GetChildren()) do
+			if (existing:IsA("Decal") or existing:IsA("SurfaceGui")) and existing.Name:match("^CheekyStandGrin") then
+				existing:Destroy()
+			end
+		end
+
+		-- Front and Back faces rotated 180 degrees, explicitly adorneed to the part
+		local targetFaces = {
+			Enum.NormalId.Front,
+			Enum.NormalId.Back,
+		}
+
+		for idx, faceNormal in ipairs(targetFaces) do
+			local sg = Instance.new("SurfaceGui")
+			sg.Name = "CheekyStandGrinGui_" .. tostring(idx)
+			sg.Adornee = part
+			sg.Face = faceNormal
+			sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+			sg.PixelsPerStud = 50
+			sg.LightInfluence = 0.5
+			sg.AlwaysOnTop = false
+			sg.Parent = part
+
+			local img = Instance.new("ImageLabel")
+			img.Name = "CheekyStandGrinImage"
+			img.Size = UDim2.fromScale(1, 1)
+			img.BackgroundTransparency = 1
+			img.Image = faceTextureId
+			img.ImageColor3 = blueZanyColor
+			img.Rotation = 180
+			img.Parent = sg
+		end
+	end
+
+	if mainGlovePart then
+		stylePartWithCheekyFace(mainGlovePart)
+	end
+
+	for _, desc in ipairs(glove:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			desc.Color = Color3.fromRGB(102, 148, 152)
+			desc.Material = Enum.Material.SmoothPlastic
+			desc.Anchored = true
+		end
+	end
+
+	if stand then
+		for _, desc in ipairs(stand:GetDescendants()) do
+			if desc:IsA("BasePart") and desc.Name ~= "SlapsInfoPart" then
+				desc.Color = Color3.fromRGB(238, 238, 236)
+				desc.Material = Enum.Material.SmoothPlastic
+				desc.Anchored = true
+			end
+		end
+	end
+
+	if glove.Parent and mainGlovePart then
+		WeldPartsToPrimary(glove.Parent, mainGlovePart)
+	end
+end
+
+local function ApplyToolIdentityToItem(tool, gloveName, toolTip)
+	if not tool or not tool:IsA("Tool") then return end
+	tool.Name = gloveName
+	if toolTip then
+		tool.ToolTip = toolTip
+	end
+end
+
+local function SyncCustomGloveIdentity(displayGloveName, toolTip)
+	local stat = GetGloveStat()
+	if not stat or stat.Value ~= displayGloveName then return end
+
+	local backpack = plr:FindFirstChild("Backpack")
+	if backpack then
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") then
+				ApplyToolIdentityToItem(item, displayGloveName, toolTip)
+			end
+		end
+	end
+
+	local char = plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") then
+				ApplyToolIdentityToItem(item, displayGloveName, toolTip)
+			end
+		end
+	end
+end
+
+local function EquipInventoryGlove(displayGloveName, fallbackToolName, toolTip)
+	local char = plr.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = plr:FindFirstChild("Backpack")
+	if not char or not hum then return false end
+
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			ApplyToolIdentityToItem(item, displayGloveName, toolTip)
+			return true
+		end
+	end
+
+	if not backpack then return false end
+
+	local targetTool = nil
+	for _, item in ipairs(backpack:GetChildren()) do
+		if item:IsA("Tool") then
+			if item.Name == displayGloveName or (fallbackToolName and item.Name == fallbackToolName) then
+				targetTool = item
+				break
+			elseif not targetTool then
+				targetTool = item
+			end
+		end
+	end
+
+	if targetTool then
+		ApplyToolIdentityToItem(targetTool, displayGloveName, toolTip)
+		local equipped = pcall(function()
+			hum:EquipTool(targetTool)
+		end)
+		if not equipped or targetTool.Parent ~= char then
+			pcall(function()
+				targetTool.Parent = char
+			end)
+		end
+		return true
+	end
+
+	return false
+end
+
+local function PlayEquipFeedback(part, succeeded)
+	local particlesFolder = ReplicatedStorage:FindFirstChild("GloveEquipParticle")
+	if not particlesFolder then return end
+
+	if succeeded then
+		local attTemplate = particlesFolder:FindFirstChild("Attachment")
+		if attTemplate then
+			local cloneAtt = attTemplate:Clone()
+			cloneAtt.Parent = part
+			for _, desc in ipairs(cloneAtt:GetDescendants()) do
+				if desc:IsA("ParticleEmitter") then
+					desc:Emit(5)
+				end
+			end
+			task.delay(1, function()
+				if cloneAtt and cloneAtt.Parent then
+					cloneAtt:Destroy()
+				end
+			end)
+		end
+	else
+		local failSound = Workspace:FindFirstChild("Sounds") and Workspace.Sounds:FindFirstChild("Fail")
+		if failSound and failSound:IsA("Sound") then
+			pcall(function() failSound:Play() end)
+		end
+		local failTemplate = particlesFolder:FindFirstChild("Attachment2")
+		if failTemplate then
+			local cloneFail = failTemplate:Clone()
+			cloneFail.Parent = part
+			for _, desc in ipairs(cloneFail:GetDescendants()) do
+				if desc:IsA("ParticleEmitter") then
+					desc:Emit(5)
+				end
+			end
+			task.delay(1, function()
+				if cloneFail and cloneFail.Parent then
+					cloneFail:Destroy()
+				end
+			end)
+		end
+	end
+end
+
+local function FireNetworkGlove(gloveName, remoteGuid)
+	pcall(function()
+		ReplicatedStorage.Remotes.SidebarButtonClicked:FireServer("Inventory")
+	end)
+
+	local networkFolder = ReplicatedStorage:FindFirstChild("_NETWORK")
+	if networkFolder and remoteGuid then
+		local rem = networkFolder:FindFirstChild(remoteGuid)
+		if rem then
+			pcall(function()
+				rem:FireServer(gloveName)
+			end)
+		end
+	end
+
+	local lobbyGlove = Workspace:FindFirstChild("Lobby") and Workspace:FindFirstChild("Lobby"):FindFirstChild(gloveName)
+	local lobbyClick = lobbyGlove and lobbyGlove:FindFirstChildOfClass("ClickDetector")
+	if lobbyClick then
+		pcall(function()
+			fireclickdetector(lobbyClick)
+		end)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- 1. TINY ZAIN'S REVENGE (FULL MOVESET + STORAGE STAND)
+--------------------------------------------------------------------------------
+
+local JARONA_THEME_URL = "https://github.com/InnocentViru/Jarona/raw/refs/heads/main/34.%20Flower%20Man%20(DELTARUNE%20Chapter%205%20Soundtrack)%20-%20Toby%20Fox%20&%20Cametek.CamelliaOfficial%20-%20Toby%20Fox%20(youtube).mp3"
+local RHYTHM_SONG_ID = "rbxassetid://1845554017"
+local JARONA_CROUCH_ANIM_ID = "82327422558552"
+local JARONA_LOCK_RANGE = 65
+local JARONA_UPPERCUT_REACH = 7
+local JARONA_DASH_SPEED = 265
+local JARONA_FALLBACK_DASH_SPEED = 280
+local JARONA_KICK_SPEED = 265
+local JARONA_KICK_ANIM_ID = "75460316048566"
+local JARONA_UPPERCUT_ANIM_ID = "113281566861349"
+local JARONA_AIR_JUMP_WINDOW = 1.0
+local UPPERCUT_FOLLOW_DURATION = 3.5
+local UPPERCUT_FOLLOW_INTERVAL = 0.03
+local UPPERCUT_SILLY_BURST_COUNT = 16
+local SILLY_JUMP_LOOP_BURST = 5
+local ZIGZAG_SILLY_BURST_COUNT = 12
+local ZIGZAG_LOCK_RANGE = 120
+local ZIGZAG_SPEED = 275
+local ZIGZAG_VOID_LOOKAHEAD = 10
+local ZIGZAG_VOID_DROP_DIST = 18
+local ZIGZAG_VOID_MIN_Y = -60
+local GROUND_SLAM_HITBOX_RADIUS = 24
+local OPERA_REMOTE_COOLDOWN = 0.2
+local EXTRA_OPERA_BURST_COUNT = 2
+local HEAD_LAND_HORIZONTAL_RADIUS = 4.5
+local HEAD_LAND_VERTICAL_TOLERANCE = 3.2
+local HEAD_LAND_COOLDOWN = 0.75
+local WINGS_LOOP_COOLDOWN = 0.05
+local YELLOW_STAND_COLOR = Color3.fromRGB(255, 255, 0)
+
+local function IsTinyZainEquipped()
+	local stat = GetGloveStat()
+	return stat and stat.Value == "Tiny Zain's Revenge"
+end
+
+local function ApplyStandVisualsToPart(part)
+	if not part or not part:IsA("BasePart") then return end
+
+	part.Material = Enum.Material.Neon
+	part.Color = YELLOW_STAND_COLOR
+
+	if not part:FindFirstChild("TinyZainStandHighlight") then
+		local highlight = Instance.new("Highlight")
+		highlight.Name = "TinyZainStandHighlight"
+		highlight.FillColor = YELLOW_STAND_COLOR
+		highlight.OutlineColor = YELLOW_STAND_COLOR
+		highlight.FillTransparency = 0.25
+		highlight.OutlineTransparency = 0
+		highlight.Parent = part
+	end
+
+	if not part:FindFirstChild("TinyZainStandLight") then
+		local light = Instance.new("PointLight")
+		light.Name = "TinyZainStandLight"
+		light.Color = YELLOW_STAND_COLOR
+		light.Brightness = 2.5
+		light.Range = 10
+		light.Parent = part
+	end
+
+	if not part:FindFirstChild("TinyZainStandParticles") then
+		local emitter = Instance.new("ParticleEmitter")
+		emitter.Name = "TinyZainStandParticles"
+		emitter.Color = ColorSequence.new(YELLOW_STAND_COLOR)
+		emitter.LightEmission = 1
+		emitter.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35),
+			NumberSequenceKeypoint.new(1, 0)
+		})
+		emitter.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.2),
+			NumberSequenceKeypoint.new(1, 1)
+		})
+		emitter.Lifetime = NumberRange.new(0.4, 0.8)
+		emitter.Rate = 18
+		emitter.Speed = NumberRange.new(1, 3)
+		emitter.SpreadAngle = Vector2.new(-180, 180)
+		emitter.Parent = part
+	end
+end
+
+local function ClearStandVisualsFromPart(part)
+	if not part or not part:IsA("BasePart") then return end
+	for _, name in ipairs({ "TinyZainStandHighlight", "TinyZainStandLight", "TinyZainStandParticles" }) do
+		local obj = part:FindFirstChild(name)
+		if obj then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+end
+
+local function ApplyCustomToolVisuals(tool)
+	if not tool or not tool:IsA("Tool") then return end
+	if not IsTinyZainEquipped() then
+		for _, desc in ipairs(tool:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				ClearStandVisualsFromPart(desc)
+			end
+		end
+		return
+	end
+
+	tool.Name = "Tiny Zain's Revenge"
+	tool.ToolTip = "I've suffered for far too long by humanity's wretchedness and cruelty I shall start a new by taking over the world and turning it into my views mwahahahahahahahahahahahahahahahahaha THIS WORLD SHALL KNOW PAIN."
+
+	for _, desc in ipairs(tool:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			ApplyStandVisualsToPart(desc)
+		end
+	end
+end
+
+local function SyncInventoryVisuals()
+	local backpackRef = plr:FindFirstChild("Backpack")
+	if backpackRef then
+		for _, item in ipairs(backpackRef:GetChildren()) do
+			if item:IsA("Tool") then
+				ApplyCustomToolVisuals(item)
+			end
+		end
+	end
+
+	local charRef = plr.Character
+	if charRef then
+		for _, item in ipairs(charRef:GetChildren()) do
+			if item:IsA("Tool") then
+				ApplyCustomToolVisuals(item)
+			end
+		end
+	end
+end
+
+local movesetInitialized = false
+local currentActiveConnections = {}
+local isJaronaActive = false
+
+local masterTriggerE = function() end
+local masterTriggerSmash = function() end
+local masterTriggerSlap = function() end
+local masterTriggerOilTree = function() end
+local masterTriggerAbilityR = function() end
+local masterTriggerJarona = function() end
+local masterTriggerZigZag = function() end
+local masterTriggerDaveSmash = function() end
+
+local mobileSlapGUI = nil
+local eButtonRef = nil
+local rButtonRef = nil
+local oilTreeButtonRef = nil
+local abilityRButtonRef = nil
+local jaronaButtonRef = nil
+local zigZagButtonRef = nil
+local daveButtonRef = nil
+
+local R6JointDefaults = {}
+local activePoseConn = nil
+local currentR6PoseName = nil
+
+local function IsR6(humanoid)
+	return humanoid and humanoid.RigType == Enum.HumanoidRigType.R6
+end
+
+local function EnsureRootAttachment(rootPart)
+	if not rootPart then return nil end
+	local att = rootPart:FindFirstChild("RootAttachment")
+	if not att then
+		att = Instance.new("Attachment")
+		att.Name = "RootAttachment"
+		att.Parent = rootPart
+	end
+	return att
+end
+
+local function CacheR6Joints(character)
+	table.clear(R6JointDefaults)
+	local torso = character and character:FindFirstChild("Torso")
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	if not torso then return end
+
+	for _, jointName in ipairs({ "Neck", "Right Shoulder", "Left Shoulder", "Right Hip", "Left Hip" }) do
+		local joint = torso:FindFirstChild(jointName)
+		if joint and joint:IsA("Motor6D") then
+			R6JointDefaults[jointName] = { Motor = joint, DefaultC0 = joint.C0 }
+		end
+	end
+
+	if rootPart then
+		local rootJoint = rootPart:FindFirstChild("RootJoint")
+		if rootJoint and rootJoint:IsA("Motor6D") then
+			R6JointDefaults["RootJoint"] = { Motor = rootJoint, DefaultC0 = rootJoint.C0 }
+		end
+	end
+end
+
+local function ResetR6Joints()
+	if activePoseConn then
+		activePoseConn:Disconnect()
+		activePoseConn = nil
+	end
+	currentR6PoseName = nil
+
+	for _, data in pairs(R6JointDefaults) do
+		if data.Motor and data.Motor.Parent and data.DefaultC0 then
+			data.Motor.C0 = data.DefaultC0
+		end
+	end
+end
+
+local function StepR6Pose(character, poseName)
+	local neck = R6JointDefaults["Neck"]
+	local rSh = R6JointDefaults["Right Shoulder"]
+	local lSh = R6JointDefaults["Left Shoulder"]
+	local rHip = R6JointDefaults["Right Hip"]
+	local lHip = R6JointDefaults["Left Hip"]
+	local rootJoint = R6JointDefaults["RootJoint"]
+
+	if not (neck and rSh and lSh and rHip and lHip) then
+		CacheR6Joints(character)
+		neck, rSh, lSh, rHip, lHip, rootJoint =
+			R6JointDefaults["Neck"], R6JointDefaults["Right Shoulder"], R6JointDefaults["Left Shoulder"],
+			R6JointDefaults["Right Hip"], R6JointDefaults["Left Hip"], R6JointDefaults["RootJoint"]
+		if not (neck and rSh and lSh and rHip and lHip) then return end
+	end
+
+	for _, data in pairs(R6JointDefaults) do
+		if data.Motor and data.Motor.Parent and data.DefaultC0 then
+			data.Motor.C0 = data.DefaultC0
+		end
+	end
+
+	if poseName == "Crouch" then
+		neck.Motor.C0 = neck.DefaultC0 * CFrame.Angles(math.rad(-8), 0, 0)
+		rSh.Motor.C0 = rSh.DefaultC0 * CFrame.Angles(0, 0, math.rad(-18))
+		lSh.Motor.C0 = lSh.DefaultC0 * CFrame.Angles(0, 0, math.rad(18))
+		rHip.Motor.C0 = rHip.DefaultC0 * CFrame.Angles(0, 0, math.rad(16))
+		lHip.Motor.C0 = lHip.DefaultC0 * CFrame.Angles(0, 0, math.rad(-16))
+	elseif poseName == "Kick" then
+		if rootJoint and rootJoint.Motor.Parent then
+			rootJoint.Motor.C0 = rootJoint.DefaultC0 * CFrame.Angles(math.rad(-12), math.rad(8), 0)
+		end
+		neck.Motor.C0 = neck.DefaultC0 * CFrame.Angles(math.rad(10), math.rad(-8), 0)
+		rHip.Motor.C0 = rHip.DefaultC0 * CFrame.Angles(0, math.rad(-12), math.rad(98))
+		lHip.Motor.C0 = lHip.DefaultC0 * CFrame.Angles(0, math.rad(8), math.rad(-18))
+		rSh.Motor.C0 = rSh.DefaultC0 * CFrame.Angles(0, 0, math.rad(-22))
+		lSh.Motor.C0 = lSh.DefaultC0 * CFrame.Angles(0, 0, math.rad(35))
+	end
+end
+
+local function ApplyR6Pose(character, humanoid, poseName)
+	if not IsR6(humanoid) then return end
+	ResetR6Joints()
+	CacheR6Joints(character)
+	currentR6PoseName = poseName
+	StepR6Pose(character, poseName)
+
+	activePoseConn = RunService.Heartbeat:Connect(function()
+		if currentR6PoseName == poseName and humanoid and humanoid.Health > 0 then
+			StepR6Pose(character, poseName)
+		end
+	end)
+end
+
+local function LoadAnimation(humanoid, id)
+	if not humanoid or not id or id == "" then return nil end
+	local anim = Instance.new("Animation")
+	anim.AnimationId = tostring(id):find("rbxassetid://") and tostring(id) or ("rbxassetid://" .. tostring(id))
+	local ok, track = pcall(function()
+		return humanoid:LoadAnimation(anim)
+	end)
+	return ok and track or nil
+end
+
+local function SafePlayTrack(track, fadeTime, weight, speed)
+	if not track then return end
+	pcall(function()
+		track:Play(fadeTime or 0, weight or 1, speed or 1)
+	end)
+end
+
+local function SafeStopTrack(track)
+	if not track then return end
+	pcall(function()
+		track:Stop()
+	end)
+end
+
+local function PlayAction(character, humanoid, animId, poseName, fadeTime, weight, speed, timePos)
+	if IsR6(humanoid) then
+		ApplyR6Pose(character, humanoid, poseName)
+		return { IsPose = true, Stop = ResetR6Joints }
+	end
+
+	local track = LoadAnimation(humanoid, animId)
+	SafePlayTrack(track, fadeTime, weight, speed)
+	if track and timePos then
+		task.spawn(function()
+			local waited = 0
+			while track.Length <= 0 and waited < 0.5 do
+				waited += task.wait()
+			end
+			pcall(function()
+				if track.Length > 0 then
+					track.TimePosition = math.clamp(timePos, 0, math.max(0, track.Length - 0.05))
+				else
+					track.TimePosition = timePos
+				end
+			end)
+		end)
+	end
+	return {
+		IsPose = false,
+		Track = track,
+		Stop = function() SafeStopTrack(track) end
+	}
+end
+
+local function CreateDashMover(rootPart, velocityVec, lifetime)
+	local att = EnsureRootAttachment(rootPart)
+	local dur = lifetime or 0.6
+	local ok, lv = pcall(function()
+		local mover = Instance.new("LinearVelocity")
+		mover.Attachment0 = att
+		mover.MaxForce = math.huge
+		mover.VectorVelocity = velocityVec
+		mover.Parent = rootPart
+		return mover
+	end)
+
+	if ok and lv then
+		game:GetService("Debris"):AddItem(lv, dur)
+		return lv, function(newVel)
+			if lv and lv.Parent then lv.VectorVelocity = newVel end
+		end
+	end
+
+	local bv = Instance.new("BodyVelocity")
+	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+	bv.Velocity = velocityVec
+	bv.Parent = rootPart
+	game:GetService("Debris"):AddItem(bv, dur)
+	return bv, function(newVel)
+		if bv and bv.Parent then bv.Velocity = newVel end
+	end
+end
+
+local function FireSillyJumpBurst(count)
+	for _ = 1, (count or 1) do
+		pcall(function()
+			ReplicatedStorage:WaitForChild("Events"):WaitForChild("Silly"):FireServer("jump")
+		end)
+	end
+end
+
+local function TriggerProjectileExplosion(targetCFrame)
+	if not targetCFrame then return end
+	pcall(function()
+		ReplicatedStorage:WaitForChild("Events"):WaitForChild("Oil"):FireServer({ "explode_projectile", targetCFrame })
+	end)
+end
+
+local function TriggerParryDashForChar(targetChar)
+	if not targetChar or not targetChar.Parent then return end
+	pcall(function()
+		ReplicatedStorage:WaitForChild("GeneralAbility"):FireServer("ParryDash")
+	end)
+	pcall(function()
+		local playerScripts = plr:FindFirstChild("PlayerScripts")
+		local backend = playerScripts and playerScripts:FindFirstChild("BACKEND")
+		local systems = backend and backend:FindFirstChild("Systems")
+		local vfxRepl = systems and systems:FindFirstChild("VFXReplication")
+		local parryDashMod = vfxRepl and vfxRepl:FindFirstChild("ParryDash")
+		if parryDashMod then
+			local ParryDash = require(parryDashMod)
+			if type(ParryDash) == "function" then
+				ParryDash({ char = targetChar })
+			end
+		end
+	end)
+end
+
+local function StartUppercutFollowBurst(victimPlayer, fallbackHRP)
+	local targetPlayer = victimPlayer or (fallbackHRP and fallbackHRP.Parent and Players:GetPlayerFromCharacter(fallbackHRP.Parent))
+	local trackedChar = targetPlayer and targetPlayer.Character or (fallbackHRP and fallbackHRP.Parent)
+	local trackedHRP = (trackedChar and trackedChar:FindFirstChild("HumanoidRootPart")) or fallbackHRP
+	if not trackedChar and not trackedHRP then return end
+
+	task.spawn(function()
+		local deadline = tick() + UPPERCUT_FOLLOW_DURATION
+		while tick() < deadline do
+			local currentChar = (targetPlayer and targetPlayer.Character) or trackedChar
+			local currentHRP = (currentChar and currentChar:FindFirstChild("HumanoidRootPart"))
+				or (trackedHRP and trackedHRP.Parent and trackedHRP)
+			if not currentChar or not currentChar.Parent or not currentHRP or not currentHRP.Parent then break end
+			local currentHum = currentChar:FindFirstChildOfClass("Humanoid")
+			if currentHum and currentHum.Health <= 0 then break end
+
+			FireSillyJumpBurst(UPPERCUT_SILLY_BURST_COUNT)
+			TriggerParryDashForChar(currentChar)
+			task.wait(UPPERCUT_FOLLOW_INTERVAL)
+		end
+	end)
+end
+
+local function StopJaronaMusic()
+	local existing = Workspace:FindFirstChild("Jarona!")
+	if existing then pcall(function() existing:Destroy() end) end
+end
+
+local function StopRhythmMusic()
+	local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	local existingSong = hrp and hrp:FindFirstChild("RhythmSong")
+	if existingSong then pcall(function() existingSong:Destroy() end) end
+end
+
+local function StartJaronaMusic(targetHumanoid)
+	StopJaronaMusic()
+	task.spawn(function()
+		local s = Instance.new("Sound")
+		s.Name = "Jarona!"
+		s.Volume = 1.5
+		s.Looped = true
+		s.Parent = Workspace
+
+		local loaded = false
+		if isfile and getcustomasset and isfile("JaronaOST.mp3") then
+			local ok = pcall(function() s.SoundId = getcustomasset("JaronaOST.mp3") end)
+			if ok and s.SoundId ~= "" then loaded = true end
+		end
+
+		if not loaded then
+			local suc, http = pcall(function() return game:HttpGet(JARONA_THEME_URL) end)
+			if suc and http and writefile and getcustomasset then
+				pcall(function()
+					writefile("JaronaOST.mp3", http)
+					s.SoundId = getcustomasset("JaronaOST.mp3")
+					loaded = true
+				end)
+			end
+		end
+
+		if loaded and IsTinyZainEquipped() and s.Parent == Workspace then
+			pcall(function() s:Play() end)
+		else
+			pcall(function() s:Destroy() end)
+			return
+		end
+
+		if targetHumanoid then
+			targetHumanoid.Died:Once(function()
+				if s and s.Parent then pcall(function() s:Destroy() end) end
+			end)
+		end
+	end)
+end
+
+local function ActivateRhythmAndEntityInits(targetCharacter, targetHumanoid, targetHRP)
+	pcall(function()
+		local rhythmEvent = ReplicatedStorage:FindFirstChild("rhythmevent")
+		if rhythmEvent then rhythmEvent:FireServer("MusicOn") end
+	end)
+
+	StopRhythmMusic()
+	if targetCharacter and targetHRP then
+		pcall(function()
+			local rhythmSound = Instance.new("Sound")
+			rhythmSound.Name = "RhythmSong"
+			rhythmSound.SoundId = RHYTHM_SONG_ID
+			rhythmSound.RollOffMaxDistance = 400
+			rhythmSound.Volume = 0.4
+			rhythmSound.Looped = true
+			rhythmSound.Parent = targetHRP
+			rhythmSound:Play()
+
+			local playerScripts = plr:FindFirstChild("PlayerScripts")
+			local backend = playerScripts and playerScripts:FindFirstChild("BACKEND")
+			local systems = backend and backend:FindFirstChild("Systems")
+			local vfxRepl = systems and systems:FindFirstChild("VFXReplication")
+			local soundWaveRingMod = vfxRepl and vfxRepl:FindFirstChild("SoundWaveRing")
+			if soundWaveRingMod then
+				local SoundWaveRing = require(soundWaveRingMod)
+				if type(SoundWaveRing) == "function" then
+					SoundWaveRing({ character = targetCharacter, sound = rhythmSound })
+				end
+			end
+
+			if targetHumanoid then
+				targetHumanoid.Died:Once(function()
+					if rhythmSound and rhythmSound.Parent then pcall(function() rhythmSound:Destroy() end) end
+				end)
+			end
+		end)
+	end
+
+	pcall(function()
+		local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
+		if eventsFolder and eventsFolder:FindFirstChild("Smiler") then
+			eventsFolder.Smiler:FireServer("init_spawn")
+		end
+		if eventsFolder and eventsFolder:FindFirstChild("Dave") then
+			eventsFolder.Dave:FireServer("init")
+		end
+	end)
+end
+
+local function SetAbilityVisibility(isVisible)
+	if mobileSlapGUI then mobileSlapGUI.Enabled = isVisible end
+	for _, btn in ipairs({ eButtonRef, rButtonRef, oilTreeButtonRef, abilityRButtonRef, jaronaButtonRef, zigZagButtonRef, daveButtonRef }) do
+		if btn then btn.Visible = isVisible end
+	end
+end
+
+local function CleanupMoveset()
+	for _, conn in ipairs(currentActiveConnections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	currentActiveConnections = {}
+	isJaronaActive = false
+	ResetR6Joints()
+	StopJaronaMusic()
+	StopRhythmMusic()
+	SetAbilityVisibility(false)
+	SyncInventoryVisuals()
+end
+
+local function SetupMovesetForCharacter(character)
+	CleanupMoveset()
+
+	if not IsTinyZainEquipped() then
+		SyncInventoryVisuals()
+		return
+	end
+
+	SetAbilityVisibility(true)
+	SyncInventoryVisuals()
+
+	local humanoid = character:WaitForChild("Humanoid")
+	local hrp = character:WaitForChild("HumanoidRootPart")
+	local animator = humanoid:WaitForChild("Animator")
+
+	EnsureRootAttachment(hrp)
+	if IsR6(humanoid) then
+		CacheR6Joints(character)
+	else
+		table.clear(R6JointDefaults)
+	end
+
+	StartJaronaMusic(humanoid)
+	ActivateRhythmAndEntityInits(character, humanoid, hrp)
+
+	local idleAnimation = Instance.new("Animation")
+	idleAnimation.AnimationId = "rbxassetid://16102784235"
+	local idleTrack = animator:LoadAnimation(idleAnimation)
+	idleTrack.Priority = Enum.AnimationPriority.Idle
+	idleTrack:Play()
+
+	local slapAnimation = Instance.new("Animation")
+	slapAnimation.AnimationId = "rbxassetid://13526154547"
+	local slapTrack = animator:LoadAnimation(slapAnimation)
+	slapTrack.Priority = Enum.AnimationPriority.Action
+
+	local smashAnimation = Instance.new("Animation")
+	smashAnimation.AnimationId = "rbxassetid://78927087860873"
+	local smashTrack = animator:LoadAnimation(smashAnimation)
+	smashTrack.Priority = Enum.AnimationPriority.Action
+
+	local canSlap, slapCooldown = true, 1
+	local canSmash, smashCooldown = true, 1.5
+	local canE, eCooldown = true, 15
+	local canOilTree, oilTreeCooldown = true, 3
+	local canAbilityR, abilityRCooldown = true, 1
+	local canJarona, jaronaCooldown = true, 1.5
+	local canZigZag, zigZagCooldown = true, 2
+	local canDaveSmash, daveSmashCooldown = true, 1
+	local lastHeadLandTriggerTime = -math.huge
+	local lastJumpPressTime = -math.huge
+
+	local function clearJumpAirWindow() lastJumpPressTime = -math.huge end
+	local function recordJumpPress() lastJumpPressTime = tick() end
+
+	local function isCharacterAirborne(hum)
+		if not hum then return false end
+		local state = hum:GetState()
+		return hum.FloorMaterial == Enum.Material.Air
+			or state == Enum.HumanoidStateType.Freefall
+			or state == Enum.HumanoidStateType.Jumping
+	end
+
+	local function consumeAirVariantRequest(hum)
+		local withinJumpWindow = (tick() - lastJumpPressTime) <= JARONA_AIR_JUMP_WINDOW
+		clearJumpAirWindow()
+		return withinJumpWindow and isCharacterAirborne(hum)
+	end
+
+	table.insert(currentActiveConnections, UserInputService.JumpRequest:Connect(recordJumpPress))
+	table.insert(currentActiveConnections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not gameProcessed and input.KeyCode == Enum.KeyCode.Space then
+			recordJumpPress()
+		end
+	end))
+	table.insert(currentActiveConnections, humanoid.StateChanged:Connect(function(_, newState)
+		if (newState == Enum.HumanoidStateType.Landed or newState == Enum.HumanoidStateType.Running) and humanoid.FloorMaterial ~= Enum.Material.Air then
+			clearJumpAirWindow()
+		end
+	end))
+
+	local function getNearestPlayer(maxRange)
+		local nearestPlayer = nil
+		local shortestDistance = maxRange or math.huge
+		local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+		if not myRoot then return nil end
+
+		for _, otherPlayer in ipairs(Players:GetPlayers()) do
+			if otherPlayer ~= plr and otherPlayer.Character then
+				local otherRoot = otherPlayer.Character:FindFirstChild("HumanoidRootPart")
+				local otherHumanoid = otherPlayer.Character:FindFirstChildOfClass("Humanoid")
+				if otherRoot and otherHumanoid and otherHumanoid.Health > 0 then
+					local distance = (myRoot.Position - otherRoot.Position).Magnitude
+					if distance <= shortestDistance then
+						shortestDistance = distance
+						nearestPlayer = otherPlayer
+					end
+				end
+			end
+		end
+		return nearestPlayer
+	end
+
+	local function fireOperaRemote(victim)
+		if isJaronaActive or not victim then return end
+		pcall(function()
+			ReplicatedStorage:WaitForChild("Events"):WaitForChild("Opera"):FireServer({
+				["state"] = "overclock_slap",
+				["victim"] = victim
+			})
+		end)
+	end
+
+	local function fireExtraOperaBursts(primaryVictim, count)
+		if isJaronaActive then return end
+		for _ = 1, (count or EXTRA_OPERA_BURST_COUNT) do
+			if isJaronaActive then return end
+			local victim = primaryVictim or getNearestPlayer()
+			if victim then fireOperaRemote(victim) end
+			task.wait(0.05)
+		end
+	end
+
+	local function isLandingOnAnotherPlayersHead(activeChar, activeHRP, activeHum)
+		if not activeChar or not activeHRP or not activeHum or activeHum.Health <= 0 then return nil end
+		local state = activeHum:GetState()
+		local isDescendingOrLanding = activeHRP.AssemblyLinearVelocity.Y <= 5
+			or state == Enum.HumanoidStateType.Landed
+			or state == Enum.HumanoidStateType.Running
+		if not isDescendingOrLanding then return nil end
+
+		local footOrLowerY = activeHRP.Position.Y - (activeHRP.Size.Y * 0.5 + 2.2)
+		for _, otherPlayer in ipairs(Players:GetPlayers()) do
+			if otherPlayer ~= plr and otherPlayer.Character then
+				local otherHum = otherPlayer.Character:FindFirstChildOfClass("Humanoid")
+				local otherHead = otherPlayer.Character:FindFirstChild("Head")
+				if otherHum and otherHum.Health > 0 and otherHead and otherHead:IsA("BasePart") then
+					local headTopY = otherHead.Position.Y + (otherHead.Size.Y * 0.5)
+					local horizDist = (Vector3.new(activeHRP.Position.X, 0, activeHRP.Position.Z)
+						- Vector3.new(otherHead.Position.X, 0, otherHead.Position.Z)).Magnitude
+					local vertDiff = math.abs(footOrLowerY - headTopY)
+					if horizDist <= HEAD_LAND_HORIZONTAL_RADIUS and vertDiff <= HEAD_LAND_VERTICAL_TOLERANCE then
+						return otherPlayer
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	table.insert(currentActiveConnections, RunService.Heartbeat:Connect(function()
+		if isJaronaActive or not IsTinyZainEquipped() or not canSmash or smashTrack.IsPlaying then return end
+		if (tick() - lastHeadLandTriggerTime) < HEAD_LAND_COOLDOWN then return end
+		if isLandingOnAnotherPlayersHead(character, hrp, humanoid) then
+			lastHeadLandTriggerTime = tick()
+			masterTriggerSmash()
+		end
+	end))
+
+	local function fireOilTreeForCharacter(targetChar)
+		pcall(function()
+			local head = targetChar and targetChar:FindFirstChild("Head")
+			if not head then return end
+			TriggerProjectileExplosion(head.CFrame)
+			local headPosition = head.Position + Vector3.new(0, head.Size.Y / 2, 0)
+			ReplicatedStorage:WaitForChild("funnyTreeTwo"):FireServer(headPosition)
+		end)
+	end
+
+	table.insert(currentActiveConnections, humanoid.StateChanged:Connect(function(_, newState)
+		if not IsTinyZainEquipped() or isJaronaActive or not hrp or not hrp.Parent then return end
+		if newState == Enum.HumanoidStateType.Running and humanoid.MoveDirection.Magnitude < 0.05 then
+			local vel = hrp.AssemblyLinearVelocity
+			local horiz = Vector3.new(vel.X, 0, vel.Z)
+			if horiz.Magnitude > 0.1 and horiz.Magnitude < 20 then
+				hrp.AssemblyLinearVelocity = Vector3.new(0, vel.Y, 0)
+			end
+		end
+	end))
+
+	local idleTaskRunning = true
+	task.spawn(function()
+		while idleTaskRunning and IsTinyZainEquipped() and character and humanoid and humanoid.Health > 0 do
+			if not idleTrack.IsPlaying and not slapTrack.IsPlaying and not smashTrack.IsPlaying then
+				idleTrack:Play(0.2)
+			end
+			task.wait(1)
+		end
+	end)
+	table.insert(currentActiveConnections, { Disconnect = function() idleTaskRunning = false end })
+
+	local manaTaskRunning = true
+	task.spawn(function()
+		while manaTaskRunning and IsTinyZainEquipped() and character and humanoid and humanoid.Health > 0 do
+			pcall(function()
+				ReplicatedStorage:WaitForChild("GeneralAbility"):FireServer("give_mana")
+			end)
+			task.wait()
+		end
+	end)
+	table.insert(currentActiveConnections, { Disconnect = function() manaTaskRunning = false end })
+
+	local pinataTaskRunning = true
+	task.spawn(function()
+		while pinataTaskRunning and IsTinyZainEquipped() and character and humanoid and humanoid.Health > 0 do
+			pcall(function()
+				ReplicatedStorage:WaitForChild("Events"):WaitForChild("pinata_candy"):FireServer()
+			end)
+			task.wait(2.7)
+		end
+	end)
+	table.insert(currentActiveConnections, { Disconnect = function() pinataTaskRunning = false end })
+
+	local wingsTaskRunning = true
+	task.spawn(function()
+		if IsTinyZainEquipped() then
+			pcall(function()
+				ReplicatedStorage:WaitForChild("Events"):WaitForChild("Sand"):FireServer("equip_glove")
+				ReplicatedStorage:WaitForChild("Events"):WaitForChild("Water"):FireServer("equip")
+				ReplicatedStorage:WaitForChild("GeneralAbility"):FireServer("add_wings")
+			end)
+		end
+		while wingsTaskRunning and IsTinyZainEquipped() and character and humanoid and humanoid.Health > 0 do
+			task.wait(WINGS_LOOP_COOLDOWN)
+			if not (wingsTaskRunning and IsTinyZainEquipped() and character and humanoid and humanoid.Health > 0) then break end
+			pcall(function()
+				ReplicatedStorage:WaitForChild("GeneralAbility"):FireServer("add_wings")
+			end)
+		end
+	end)
+	table.insert(currentActiveConnections, { Disconnect = function() wingsTaskRunning = false end })
+
+	local isWalking = false
+	table.insert(currentActiveConnections, humanoid.Running:Connect(function(speed)
+		if not IsTinyZainEquipped() then return end
+		if speed > 1 and not isWalking then
+			isWalking = true
+			task.spawn(function()
+				pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherEvent"):FireServer("start") end)
+			end)
+		elseif speed <= 1 and isWalking then
+			isWalking = false
+			task.spawn(function()
+				pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherEvent"):FireServer("end") end)
+			end)
+		end
+	end))
+
+	masterTriggerE = function()
+		if not IsTinyZainEquipped() or not canE then return end
+		canE = false
+		task.spawn(function()
+			local currentCharacter = plr.Character
+			if not currentCharacter then return end
+			local head = currentCharacter:FindFirstChild("Head")
+			local face = head and head:FindFirstChild("face")
+			local originalFace = face and face.Texture
+			if face then face.Texture = "rbxassetid://0" end
+
+			if idleTrack.IsPlaying then idleTrack:Stop(0.1) end
+			smashTrack:Play(0.1)
+			smashTrack:AdjustSpeed(0.5)
+
+			task.wait(0.4)
+			if face and originalFace then face.Texture = originalFace end
+
+			local startTime = tick()
+			while tick() - startTime < 10 and IsTinyZainEquipped() do
+				pcall(function()
+					local myRoot = currentCharacter:FindFirstChild("HumanoidRootPart")
+					if not myRoot then return end
+					if not smashTrack.IsPlaying then smashTrack:Play(0.1) end
+
+					FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST)
+					ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm")
+
+					local targetVictim = getNearestPlayer()
+					if targetVictim then fireOperaRemote(targetVictim) end
+
+					for _, otherPlayer in ipairs(Players:GetPlayers()) do
+						if otherPlayer ~= plr and otherPlayer.Character then
+							local otherRoot = otherPlayer.Character:FindFirstChild("HumanoidRootPart")
+							local otherHumanoid = otherPlayer.Character:FindFirstChildOfClass("Humanoid")
+							if otherRoot and otherHumanoid and otherHumanoid.Health > 0 and (myRoot.Position - otherRoot.Position).Magnitude <= GROUND_SLAM_HITBOX_RADIUS then
+								local leftArm = otherPlayer.Character:FindFirstChild("Left Arm")
+								if leftArm then
+									pcall(function() ReplicatedStorage.UTGHit:FireServer({ [1] = leftArm }) end)
+								end
+								for _, limbName in ipairs({ "Left Arm", "Right Arm", "Left Leg", "Right Leg", "Head" }) do
+									local limb = otherPlayer.Character:FindFirstChild(limbName)
+									if limb and limb:IsA("BasePart") then
+										pcall(function() limb:Destroy() end)
+									end
+								end
+							end
+						end
+					end
+				end)
+				task.wait(0.25)
+			end
+
+			smashTrack:Stop(0.2)
+			if not idleTrack.IsPlaying then idleTrack:Play(0.2) end
+		end)
+		task.delay(eCooldown, function() canE = true end)
+	end
+
+	masterTriggerSmash = function()
+		if isJaronaActive or not IsTinyZainEquipped() or not canSmash or smashTrack.IsPlaying then return end
+		canSmash = false
+		local smashActive = true
+		local endOperaFired = false
+		local stoppedConn = nil
+
+		local function finishGroundSlamAndFireOpera()
+			if endOperaFired then return end
+			endOperaFired = true
+			smashActive = false
+			if stoppedConn then
+				pcall(function() stoppedConn:Disconnect() end)
+				stoppedConn = nil
+			end
+			if not isJaronaActive and IsTinyZainEquipped() then
+				local endVictim = getNearestPlayer()
+				if endVictim then fireOperaRemote(endVictim) end
+			end
+			if not idleTrack.IsPlaying and not slapTrack.IsPlaying and not smashTrack.IsPlaying then
+				idleTrack:Play(0.2)
+			end
+		end
+
+		stoppedConn = smashTrack.Stopped:Once(finishGroundSlamAndFireOpera)
+		if idleTrack.IsPlaying then idleTrack:Stop(0.1) end
+		smashTrack:Play(0.1)
+		smashTrack:AdjustSpeed(1)
+
+		task.spawn(function() FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST) end)
+
+		local operaLoop = task.spawn(function()
+			while smashActive and not isJaronaActive and IsTinyZainEquipped() do
+				local targetVictim = getNearestPlayer()
+				if targetVictim then fireOperaRemote(targetVictim) end
+				task.wait(OPERA_REMOTE_COOLDOWN)
+			end
+		end)
+
+		task.delay(0.35, function()
+			if isJaronaActive then return end
+			pcall(function()
+				local currentCharacter = plr.Character
+				local myRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
+				if not myRoot then return end
+				local firstHitVictim = getNearestPlayer()
+
+				for _, otherPlayer in ipairs(Players:GetPlayers()) do
+					if otherPlayer ~= plr and otherPlayer.Character then
+						local otherRoot = otherPlayer.Character:FindFirstChild("HumanoidRootPart")
+						local otherHumanoid = otherPlayer.Character:FindFirstChildOfClass("Humanoid")
+						if otherRoot and otherHumanoid and otherHumanoid.Health > 0 and (myRoot.Position - otherRoot.Position).Magnitude <= GROUND_SLAM_HITBOX_RADIUS then
+							if not firstHitVictim then firstHitVictim = otherPlayer end
+							local leftArm = otherPlayer.Character:FindFirstChild("Left Arm")
+							if leftArm then
+								pcall(function() ReplicatedStorage.UTGHit:FireServer({ [1] = leftArm }) end)
+							end
+						end
+					end
+				end
+
+				if not isJaronaActive and IsTinyZainEquipped() then
+					fireExtraOperaBursts(firstHitVictim, EXTRA_OPERA_BURST_COUNT)
+				end
+			end)
+		end)
+
+		local abilityDuration = smashTrack.Length > 0 and smashTrack.Length or 2
+		task.delay(abilityDuration, function()
+			if operaLoop then pcall(function() task.cancel(operaLoop) end) end
+			finishGroundSlamAndFireOpera()
+		end)
+		task.delay(smashCooldown, function() canSmash = true end)
+	end
+
+	masterTriggerSlap = function()
+		if not IsTinyZainEquipped() or not canSlap then return end
+		canSlap = false
+		task.spawn(function()
+			pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm") end)
+		end)
+		if idleTrack.IsPlaying then idleTrack:Stop(0.1) end
+		slapTrack:Play(0.1)
+		slapTrack:AdjustSpeed(0.7)
+		task.delay((slapTrack.Length > 0 and slapTrack.Length or 1) / 0.7, function()
+			if not idleTrack.IsPlaying and not slapTrack.IsPlaying and not smashTrack.IsPlaying then
+				idleTrack:Play(0.2)
+			end
+		end)
+		task.delay(slapCooldown, function() canSlap = true end)
+	end
+
+	masterTriggerOilTree = function()
+		if not IsTinyZainEquipped() or not canOilTree then return end
+		canOilTree = false
+		task.spawn(function() fireOilTreeForCharacter(plr.Character) end)
+		task.delay(oilTreeCooldown, function() canOilTree = true end)
+	end
+
+	masterTriggerAbilityR = function()
+		if not IsTinyZainEquipped() or not canAbilityR then return end
+		canAbilityR = false
+		task.spawn(function()
+			pcall(function() ReplicatedStorage.GeneralAbility:FireServer("ability_r") end)
+		end)
+		task.delay(abilityRCooldown, function() canAbilityR = true end)
+	end
+
+	masterTriggerDaveSmash = function()
+		if not IsTinyZainEquipped() or not canDaveSmash then return end
+		canDaveSmash = false
+		task.spawn(function()
+			pcall(function() ReplicatedStorage.Events.Dave:FireServer("smash") end)
+		end)
+		task.delay(daveSmashCooldown, function() canDaveSmash = true end)
+	end
+
+	masterTriggerZigZag = function()
+		if not IsTinyZainEquipped() or not canZigZag then return end
+		canZigZag = false
+		task.spawn(function()
+			local currentChar = plr.Character
+			local hrpRef = currentChar and currentChar:FindFirstChild("HumanoidRootPart")
+			local humRef = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
+			if not currentChar or not hrpRef or not humRef or humRef.Health <= 0 then return end
+
+			local function isSafeFromVoid(moveDir)
+				if not hrpRef or not hrpRef.Parent then return false end
+				if hrpRef.Position.Y <= ZIGZAG_VOID_MIN_Y then
+					return false
+				end
+
+				local flatDir = moveDir and Vector3.new(moveDir.X, 0, moveDir.Z) or Vector3.zero
+				if flatDir.Magnitude > 0.01 then
+					flatDir = flatDir.Unit
+				else
+					flatDir = Vector3.zero
+				end
+
+				local rayParams = RaycastParams.new()
+				rayParams.FilterType = Enum.RaycastFilterType.Exclude
+				local ignoreList = { currentChar }
+				local afterImgFolder = Workspace:FindFirstChild("JaronaAfterImages")
+				if afterImgFolder then
+					table.insert(ignoreList, afterImgFolder)
+				end
+				rayParams.FilterDescendantsInstances = ignoreList
+
+				local checkOrigins = { hrpRef.Position }
+				if flatDir.Magnitude > 0.01 then
+					table.insert(checkOrigins, hrpRef.Position + (flatDir * ZIGZAG_VOID_LOOKAHEAD))
+				end
+
+				for _, originPos in ipairs(checkOrigins) do
+					local hit = Workspace:Raycast(originPos, Vector3.new(0, -ZIGZAG_VOID_DROP_DIST, 0), rayParams)
+					if not hit or not hit.Instance then
+						return false
+					end
+				end
+
+				return true
+			end
+
+			local function stopZigZagMotion(moverInstance)
+				if moverInstance and moverInstance.Parent then
+					moverInstance:Destroy()
+				end
+				if hrpRef and hrpRef.Parent then
+					hrpRef.AssemblyLinearVelocity = Vector3.zero
+					hrpRef.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+
+			FireSillyJumpBurst(ZIGZAG_SILLY_BURST_COUNT)
+			if idleTrack.IsPlaying then idleTrack:Stop(0.1) end
+			slapTrack:Play(0.1)
+			slapTrack:AdjustSpeed(1.2)
+
+			local forwardDir = Vector3.new(hrpRef.CFrame.LookVector.X, 0, hrpRef.CFrame.LookVector.Z)
+			forwardDir = forwardDir.Magnitude < 0.01 and Vector3.zAxis or forwardDir.Unit
+			local rightDir = Vector3.new(-forwardDir.Z, 0, forwardDir.X).Unit
+
+			local zigMover, setZigVel = CreateDashMover(hrpRef, Vector3.zero, 1.2)
+			local lockedPlayer = nil
+			local hitVoidEdge = false
+
+			for step = 1, 4 do
+				if not IsTinyZainEquipped() or humRef.Health <= 0 then break end
+				local sideSign = (step % 2 == 1) and 1 or -1
+				local weaveDir = (forwardDir * 0.72 + rightDir * (sideSign * 0.68)).Unit
+				if not isSafeFromVoid(weaveDir) then
+					hitVoidEdge = true
+					break
+				end
+
+				hrpRef.CFrame = CFrame.lookAt(hrpRef.Position, hrpRef.Position + weaveDir)
+				if setZigVel then setZigVel(weaveDir * ZIGZAG_SPEED) end
+				FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST)
+
+				local stepElapsed = 0
+				while stepElapsed < 0.1 do
+					if not IsTinyZainEquipped() or humRef.Health <= 0 then
+						hitVoidEdge = true
+						break
+					end
+					if not isSafeFromVoid(weaveDir) then
+						hitVoidEdge = true
+						break
+					end
+					local dt = task.wait(0.02)
+					stepElapsed += (dt or 0.02)
+				end
+				if hitVoidEdge then break end
+			end
+
+			if not hitVoidEdge then
+				FireSillyJumpBurst(ZIGZAG_SILLY_BURST_COUNT)
+				lockedPlayer = getNearestPlayer(ZIGZAG_LOCK_RANGE)
+				local lockedHRP = lockedPlayer and lockedPlayer.Character and lockedPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if lockedHRP and lockedHRP.Parent then
+					local toTarget = lockedHRP.Position - hrpRef.Position
+					if toTarget.Magnitude > 0.05 then
+						local lockDir = toTarget.Unit
+						if not isSafeFromVoid(lockDir) then
+							hitVoidEdge = true
+						else
+							hrpRef.CFrame = CFrame.lookAt(hrpRef.Position, lockedHRP.Position)
+							if setZigVel then setZigVel(lockDir * (ZIGZAG_SPEED * 1.15)) end
+						end
+					end
+					if not hitVoidEdge then
+						pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm") end)
+					end
+				end
+			end
+
+			if not hitVoidEdge then
+				for step = 1, 4 do
+					if not IsTinyZainEquipped() or humRef.Health <= 0 then break end
+					local currentTargetHRP = lockedPlayer and lockedPlayer.Character and lockedPlayer.Character:FindFirstChild("HumanoidRootPart")
+					local stepDir = nil
+					local stepSpeed = ZIGZAG_SPEED
+
+					if currentTargetHRP and currentTargetHRP.Parent then
+						local delta = currentTargetHRP.Position - hrpRef.Position
+						if delta.Magnitude > 0.05 then
+							stepDir = delta.Unit
+							stepSpeed = ZIGZAG_SPEED * 1.15
+							if not isSafeFromVoid(stepDir) then
+								hitVoidEdge = true
+								break
+							end
+							hrpRef.CFrame = CFrame.lookAt(hrpRef.Position, currentTargetHRP.Position)
+							if setZigVel then setZigVel(stepDir * stepSpeed) end
+						end
+					else
+						local sideSign = (step % 2 == 1) and -1 or 1
+						stepDir = (forwardDir * 0.78 + rightDir * (sideSign * 0.62)).Unit
+						if not isSafeFromVoid(stepDir) then
+							hitVoidEdge = true
+							break
+						end
+						hrpRef.CFrame = CFrame.lookAt(hrpRef.Position, hrpRef.Position + stepDir)
+						if setZigVel then setZigVel(stepDir * stepSpeed) end
+					end
+
+					FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST)
+					local stepElapsed = 0
+					while stepElapsed < 0.1 do
+						if not IsTinyZainEquipped() or humRef.Health <= 0 then
+							hitVoidEdge = true
+							break
+						end
+						if not isSafeFromVoid(stepDir) then
+							hitVoidEdge = true
+							break
+						end
+						local dt = task.wait(0.02)
+						stepElapsed += (dt or 0.02)
+					end
+					if hitVoidEdge then break end
+				end
+			end
+
+			stopZigZagMotion(zigMover)
+
+			if not hitVoidEdge and IsTinyZainEquipped() and humRef.Health > 0 then
+				FireSillyJumpBurst(ZIGZAG_SILLY_BURST_COUNT)
+				local finalTargetHRP = lockedPlayer and lockedPlayer.Character and lockedPlayer.Character:FindFirstChild("HumanoidRootPart")
+				TriggerProjectileExplosion((finalTargetHRP and finalTargetHRP.Parent and finalTargetHRP.CFrame) or hrpRef.CFrame)
+				pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm") end)
+			end
+
+			slapTrack:Stop(0.15)
+			if not idleTrack.IsPlaying then idleTrack:Play(0.2) end
+		end)
+		task.delay(zigZagCooldown, function() canZigZag = true end)
+	end
+
+	masterTriggerJarona = function()
+		if not IsTinyZainEquipped() or not canJarona then return end
+		canJarona = false
+		isJaronaActive = true
+		local currentHum = character and character:FindFirstChildOfClass("Humanoid")
+		local isAirVariant = consumeAirVariantRequest(currentHum)
+		local abilityActive = true
+		local lockedTargetPlayer = nil
+
+		local function getValidTargetHRP(originHRP, candidatePlayer, maxRange)
+			if not originHRP or not originHRP.Parent or not candidatePlayer or candidatePlayer == plr or candidatePlayer.Parent ~= Players then return nil end
+			local tChar = candidatePlayer.Character
+			local tHRP = tChar and tChar:FindFirstChild("HumanoidRootPart")
+			local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+			if not tHRP or not tHRP.Parent or not tHum or tHum.Health <= 0 then return nil end
+			local dist = (originHRP.Position - tHRP.Position).Magnitude
+			if maxRange and dist > maxRange then return nil end
+			return tHRP, dist
+		end
+
+		local function acquireOrMaintainLockedTarget(originHRP, maxRange)
+			if not originHRP or not originHRP.Parent then
+				lockedTargetPlayer = nil
+				return nil
+			end
+			if lockedTargetPlayer then
+				local existingHRP = getValidTargetHRP(originHRP, lockedTargetPlayer, maxRange)
+				if existingHRP then return existingHRP end
+				lockedTargetPlayer = nil
+			end
+			local bestPlayer, bestHRP, bestDist = nil, nil, maxRange or math.huge
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= plr then
+					local pHRP, d = getValidTargetHRP(originHRP, p, maxRange)
+					if pHRP and d < bestDist then
+						bestDist, bestPlayer, bestHRP = d, p, pHRP
+					end
+				end
+			end
+			lockedTargetPlayer = bestPlayer
+			return bestHRP
+		end
+
+		local function getManualAimDirection(originHRP, flattenY)
+			if not originHRP or not originHRP.Parent then return Vector3.zAxis end
+			local camera = Workspace.CurrentCamera
+			local dir = originHRP.CFrame.LookVector
+			if camera then
+				local viewportSize = camera.ViewportSize
+				local screenPos = UserInputService.MouseEnabled and UserInputService:GetMouseLocation() or Vector2.new(viewportSize.X * 0.5, viewportSize.Y * 0.5)
+				local ray = camera:ViewportPointToRay(screenPos.X, screenPos.Y)
+				local rayParams = RaycastParams.new()
+				rayParams.FilterType = Enum.RaycastFilterType.Exclude
+				rayParams.FilterDescendantsInstances = { plr.Character }
+				local result = Workspace:Raycast(ray.Origin, ray.Direction * 500, rayParams)
+				local aimPoint = result and result.Position or (ray.Origin + ray.Direction * 120)
+				local delta = aimPoint - originHRP.Position
+				dir = delta.Magnitude > 0.05 and delta.Unit or ray.Direction.Unit
+			end
+			if flattenY then
+				local flat = Vector3.new(dir.X, 0, dir.Z)
+				if flat.Magnitude > 0.001 then return flat.Unit end
+			end
+			return dir.Magnitude > 0.001 and dir.Unit or originHRP.CFrame.LookVector
+		end
+
+		local function aimTowardDirection(originHRP, direction)
+			if not originHRP or not originHRP.Parent or not direction or direction.Magnitude <= 0.01 then return end
+			originHRP.CFrame = CFrame.lookAt(originHRP.Position, originHRP.Position + direction.Unit)
+		end
+
+		local function aimAtTarget(originHRP, targetHRP, flattenY)
+			if not originHRP or not originHRP.Parent then return end
+			if targetHRP and targetHRP.Parent then
+				local targetPos = flattenY and Vector3.new(targetHRP.Position.X, originHRP.Position.Y, targetHRP.Position.Z) or targetHRP.Position
+				if (targetPos - originHRP.Position).Magnitude > 0.01 then
+					originHRP.CFrame = CFrame.lookAt(originHRP.Position, targetPos)
+				end
+			elseif isAirVariant then
+				aimTowardDirection(originHRP, getManualAimDirection(originHRP, false))
+			end
+		end
+
+		task.spawn(function() FireSillyJumpBurst(65) end)
+
+		local aimbotLoop = task.spawn(function()
+			while abilityActive and IsTinyZainEquipped() do
+				local activeHRP = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+				if activeHRP then
+					local targetHRP = acquireOrMaintainLockedTarget(activeHRP, JARONA_LOCK_RANGE)
+					if isAirVariant then
+						aimAtTarget(activeHRP, targetHRP, false)
+					elseif targetHRP then
+						aimAtTarget(activeHRP, targetHRP, true)
+					end
+				end
+				RunService.Heartbeat:Wait()
+			end
+		end)
+
+		local sillyLoop = task.spawn(function()
+			while abilityActive and IsTinyZainEquipped() do
+				FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST)
+				task.wait(0.05)
+			end
+		end)
+
+		local butcherHitLoop = task.spawn(function()
+			while abilityActive and IsTinyZainEquipped() do
+				pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm") end)
+				task.wait(0.15)
+			end
+		end)
+
+		local parryDashLoop = task.spawn(function()
+			while abilityActive and IsTinyZainEquipped() do
+				if plr.Character then TriggerParryDashForChar(plr.Character) end
+				task.wait(0.15)
+			end
+		end)
+
+		task.spawn(function()
+			local activeAction, activeAnimate, stopImages, targetFlungThisRun = nil, nil, nil, false
+
+			local function stopActiveAction()
+				if activeAction then
+					pcall(function() activeAction.Stop() end)
+					activeAction = nil
+				end
+			end
+
+			local ok, err = pcall(function()
+				local currentChar = plr.Character
+				local hrpRef = currentChar and currentChar:FindFirstChild("HumanoidRootPart")
+				local humRef = currentChar and currentChar:FindFirstChildOfClass("Humanoid")
+				if not currentChar or not hrpRef or not humRef then return end
+				activeAnimate = currentChar:FindFirstChild("Animate")
+
+				local function flingTarget(pHRP)
+					if not pHRP or not pHRP.Parent or not hrpRef or not hrpRef.Parent then return end
+					targetFlungThisRun = true
+					local oldCF = hrpRef.CFrame
+					task.wait()
+
+					local conn = RunService.Heartbeat:Connect(function()
+						if not pHRP or not pHRP.Parent or not hrpRef or not hrpRef.Parent then return end
+						pcall(function()
+							if sethiddenproperty then
+								sethiddenproperty(hrpRef, "PhysicsRepRootPart", pHRP)
+								if InstanceHandle then
+									sethiddenproperty(hrpRef, "PhysicsRepRootRef", InstanceHandle.new(pHRP))
+								end
+							end
+						end)
+						hrpRef.CFrame = pHRP.CFrame
+						local vel = hrpRef.AssemblyLinearVelocity
+						hrpRef.AssemblyLinearVelocity = Vector3.new(0, 9e9, 0)
+						RunService.RenderStepped:Wait()
+						if hrpRef and hrpRef.Parent then hrpRef.AssemblyLinearVelocity = vel end
+					end)
+
+					local startT = tick()
+					repeat task.wait() until tick() - startT > 0.275
+					conn:Disconnect()
+
+					pcall(function()
+						if sethiddenproperty then
+							sethiddenproperty(hrpRef, "PhysicsRepRootPart", nil)
+							if InstanceHandle then
+								sethiddenproperty(hrpRef, "PhysicsRepRootRef", InstanceHandle.new(nil))
+							end
+						end
+					end)
+
+					task.wait()
+					if hrpRef and hrpRef.Parent then
+						hrpRef.CFrame = oldCF
+						hrpRef.AssemblyLinearVelocity = Vector3.zero
+						hrpRef.AssemblyAngularVelocity = Vector3.zero
+					end
+					if humRef and humRef.Health > 0 then
+						pcall(function() humRef:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+					end
+				end
+
+				local function spawnAfterImages()
+					local stopFlag = false
+					local oldArchivable = currentChar.Archivable
+					currentChar.Archivable = true
+
+					local folder = Instance.new("Folder")
+					folder.Name = "JaronaAfterImages"
+					folder.Parent = Workspace
+
+					local h = Instance.new("Highlight")
+					h.FillColor = Color3.fromRGB(51, 153, 255)
+					h.OutlineColor = Color3.fromRGB(51, 153, 255)
+					h.Parent = currentChar
+
+					task.spawn(function()
+						while not stopFlag and abilityActive and humRef.Health > 0 and task.wait(0.04) do
+							for _, part in ipairs(currentChar:GetDescendants()) do
+								if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+									local clonePart = part:Clone()
+									clonePart.Parent = folder
+									clonePart.Anchored = true
+									clonePart.Material = Enum.Material.Neon
+									clonePart.CanCollide = false
+									clonePart.Color = Color3.fromRGB(51, 153, 255)
+									clonePart.CastShadow = false
+									clonePart.CanTouch = false
+									clonePart.CanQuery = false
+									for _, child in ipairs(clonePart:GetChildren()) do
+										if not child:IsA("SpecialMesh") and not child:IsA("BlockMesh") then child:Destroy() end
+									end
+									if clonePart:IsA("MeshPart") then clonePart.TextureID = "" end
+									TweenService:Create(clonePart, TweenInfo.new(0.5), { Transparency = 1 }):Play()
+									game:GetService("Debris"):AddItem(clonePart, 0.5)
+								end
+							end
+						end
+					end)
+
+					return function()
+						stopFlag = true
+						if h and h.Parent then h:Destroy() end
+						task.delay(0.5, function()
+							if folder and folder.Parent then folder:Destroy() end
+							if currentChar and currentChar.Parent then currentChar.Archivable = oldArchivable end
+						end)
+					end
+				end
+
+				FireSillyJumpBurst(6)
+				local targetHRP = acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+				if isAirVariant then
+					aimAtTarget(hrpRef, targetHRP, false)
+					task.wait()
+				elseif targetHRP then
+					aimAtTarget(hrpRef, targetHRP, true)
+					task.wait()
+				end
+
+				for _, track in ipairs(humRef:GetPlayingAnimationTracks()) do SafeStopTrack(track) end
+				if activeAnimate then activeAnimate.Disabled = true end
+				hrpRef.Anchored = true
+
+				local blinkDur = Random.new():NextNumber(0.25, 0.5)
+				activeAction = PlayAction(currentChar, humRef, JARONA_CROUCH_ANIM_ID, "Crouch", 0, 1, 1, nil)
+
+				local blinkHighlight = Instance.new("Highlight")
+				blinkHighlight.FillColor = Color3.new(1, 1, 1)
+				blinkHighlight.FillTransparency = 0
+				blinkHighlight.Parent = currentChar
+				game:GetService("Debris"):AddItem(blinkHighlight, 1)
+
+				local tween = TweenService:Create(blinkHighlight, TweenInfo.new(blinkDur), { FillTransparency = 1, OutlineTransparency = 1 })
+				tween:Play()
+				tween.Completed:Wait()
+				task.wait(0.1)
+				stopActiveAction()
+				hrpRef.Anchored = false
+
+				local dashStart = tick()
+				local dashTarget = acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+				local initialDashVel = dashTarget
+					and (((dashTarget.Position - hrpRef.Position).Magnitude > 0.01 and (dashTarget.Position - hrpRef.Position).Unit or hrpRef.CFrame.LookVector) * JARONA_DASH_SPEED)
+					or (hrpRef.CFrame.LookVector * JARONA_FALLBACK_DASH_SPEED)
+
+				local mover, setMoverVel = CreateDashMover(hrpRef, initialDashVel, 0.6)
+				activeAction = PlayAction(currentChar, humRef, JARONA_KICK_ANIM_ID, "Kick", 0, 999, 1, 0.65)
+				stopImages = spawnAfterImages()
+
+				task.spawn(function()
+					repeat
+						task.wait()
+						if humRef and humRef.Health > 0 then
+							pcall(function() humRef:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+						end
+					until tick() - dashStart > 0.6
+				end)
+
+				task.spawn(function()
+					task.wait(0.6)
+					stopActiveAction()
+					if activeAnimate then activeAnimate.Disabled = false end
+				end)
+
+				if mover then
+					task.spawn(function()
+						local activeFlingTarget = dashTarget
+						local reached = false
+						repeat
+							task.wait()
+							local currentLocked = acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+							if currentLocked then
+								activeFlingTarget = currentLocked
+								aimAtTarget(hrpRef, activeFlingTarget, false)
+								local dVec = activeFlingTarget.Position - hrpRef.Position
+								if dVec.Magnitude <= 6 then
+									reached = true
+									break
+								end
+								if dVec.Magnitude > 0.01 then setMoverVel(dVec.Unit * JARONA_DASH_SPEED) end
+							elseif isAirVariant then
+								local manualDir = getManualAimDirection(hrpRef, false)
+								aimTowardDirection(hrpRef, manualDir)
+								setMoverVel(manualDir * JARONA_FALLBACK_DASH_SPEED)
+							else
+								setMoverVel(hrpRef.CFrame.LookVector * JARONA_FALLBACK_DASH_SPEED)
+							end
+						until humRef.Health <= 0 or not mover or not mover.Parent or reached or tick() - dashStart > 0.6
+
+						if humRef.Health <= 0 then return end
+						if mover and mover.Parent then mover:Destroy() end
+						local finalFlingHRP = activeFlingTarget or acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+						if finalFlingHRP and finalFlingHRP.Parent then flingTarget(finalFlingHRP) end
+					end)
+				end
+
+				repeat task.wait() until tick() - dashStart > 0.6
+				task.wait(0.15)
+
+				local endTargetHRP = acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+				if (endTargetHRP or isAirVariant) and IsTinyZainEquipped() and humRef.Health > 0 then
+					FireSillyJumpBurst(8)
+					if activeAnimate then activeAnimate.Disabled = true end
+					stopActiveAction()
+					activeAction = PlayAction(currentChar, humRef, JARONA_KICK_ANIM_ID, "Kick", 0.05, 1, 1, 0.65)
+
+					local kickMover, setKickVel = CreateDashMover(hrpRef, Vector3.zero, 0.9)
+					local reachedTarget = false
+					local kickDeadline = tick() + 0.85
+
+					while tick() < kickDeadline and IsTinyZainEquipped() and humRef.Health > 0 do
+						local trackedHRP = acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+						if trackedHRP then
+							endTargetHRP = trackedHRP
+							aimAtTarget(hrpRef, endTargetHRP, false)
+							local delta = endTargetHRP.Position - hrpRef.Position
+							if delta.Magnitude <= JARONA_UPPERCUT_REACH then
+								reachedTarget = true
+								break
+							end
+							if setKickVel and delta.Magnitude > 0.01 then setKickVel(delta.Unit * JARONA_KICK_SPEED) end
+						elseif isAirVariant then
+							local manualKickDir = getManualAimDirection(hrpRef, false)
+							aimTowardDirection(hrpRef, manualKickDir)
+							if setKickVel then setKickVel(manualKickDir * JARONA_KICK_SPEED) end
+						else
+							break
+						end
+						FireSillyJumpBurst(SILLY_JUMP_LOOP_BURST)
+						RunService.Heartbeat:Wait()
+					end
+
+					if kickMover and kickMover.Parent then kickMover:Destroy() end
+					hrpRef.AssemblyLinearVelocity = Vector3.zero
+					hrpRef.AssemblyAngularVelocity = Vector3.zero
+					stopActiveAction()
+
+					if (reachedTarget or (isAirVariant and endTargetHRP == nil)) and IsTinyZainEquipped() and humRef.Health > 0 then
+						FireSillyJumpBurst(8)
+						if endTargetHRP and endTargetHRP.Parent then
+							aimAtTarget(hrpRef, endTargetHRP, false)
+						elseif isAirVariant then
+							aimTowardDirection(hrpRef, getManualAimDirection(hrpRef, false))
+						end
+
+						activeAction = PlayAction(currentChar, humRef, JARONA_UPPERCUT_ANIM_ID, "Kick", 0.05, 1, 1, nil)
+						pcall(function() ReplicatedStorage:WaitForChild("Events"):WaitForChild("butcherAttack"):InvokeServer("hitConfirm") end)
+						local uppercutVictim = lockedTargetPlayer or (endTargetHRP and endTargetHRP.Parent and Players:GetPlayerFromCharacter(endTargetHRP.Parent))
+						if uppercutVictim or (endTargetHRP and endTargetHRP.Parent) then
+							StartUppercutFollowBurst(uppercutVictim, endTargetHRP)
+						end
+						local flingHRP = endTargetHRP or acquireOrMaintainLockedTarget(hrpRef, JARONA_LOCK_RANGE)
+						if flingHRP and flingHRP.Parent and not targetFlungThisRun then flingTarget(flingHRP) end
+						CreateDashMover(hrpRef, Vector3.new(0, 120, 0), 0.25)
+						task.wait(0.35)
+						stopActiveAction()
+					end
+
+					if activeAnimate then activeAnimate.Disabled = false end
+				end
+			end)
+
+			stopActiveAction()
+			if activeAnimate then activeAnimate.Disabled = false end
+			abilityActive = false
+			isJaronaActive = false
+			if stopImages then pcall(stopImages) end
+			lockedTargetPlayer = nil
+			for _, loopThread in ipairs({ aimbotLoop, sillyLoop, butcherHitLoop, parryDashLoop }) do
+				if loopThread then pcall(function() task.cancel(loopThread) end) end
+			end
+			if not ok then warn("Jarona ability error:", err) end
+		end)
+
+		task.delay(jaronaCooldown, function() canJarona = true end)
+	end
+
+	if not movesetInitialized then
+		movesetInitialized = true
+
+		ContextActionService:BindActionAtPriority("BypassEAbility", function(_, state)
+			if state == Enum.UserInputState.Begin and IsTinyZainEquipped() then masterTriggerE() end
+			return Enum.ContextActionResult.Sink
+		end, true, 1100, Enum.KeyCode.E)
+
+		ContextActionService:BindActionAtPriority("BypassRAbility", function(_, state)
+			if state == Enum.UserInputState.Begin and IsTinyZainEquipped() then masterTriggerSmash() end
+			return Enum.ContextActionResult.Sink
+		end, true, 1100, Enum.KeyCode.R)
+
+		task.spawn(function()
+			task.wait(1)
+			pcall(function()
+				eButtonRef = ContextActionService:GetButton("BypassEAbility")
+				rButtonRef = ContextActionService:GetButton("BypassRAbility")
+				if eButtonRef then
+					eButtonRef.Size = UDim2.new(0, 42, 0, 42)
+					eButtonRef.Position = UDim2.new(0.76, 0, 0.48, 0)
+				end
+				if rButtonRef then
+					rButtonRef.Size = UDim2.new(0, 42, 0, 42)
+					rButtonRef.Position = UDim2.new(0.85, 0, 0.48, 0)
+				end
+				SetAbilityVisibility(IsTinyZainEquipped())
+			end)
+		end)
+
+		mobileSlapGUI = CoreGui:FindFirstChild("MobileSlapGUI") or plr:WaitForChild("PlayerGui"):FindFirstChild("MobileSlapGUI")
+		if not mobileSlapGUI then
+			mobileSlapGUI = Instance.new("ScreenGui")
+			mobileSlapGUI.Name = "MobileSlapGUI"
+			mobileSlapGUI.ResetOnSpawn = false
+			mobileSlapGUI.Parent = (CoreGui:FindFirstChild("CoreGui") or plr:WaitForChild("PlayerGui"))
+
+			local buttons = {
+				{ Name = "SlapButton", Text = "Slap", X = 0.76, Color = Color3.fromRGB(255, 100, 100), Callback = masterTriggerSlap },
+				{ Name = "OilTreeButton", Text = "Oil Tree", X = 0.85, Color = Color3.fromRGB(120, 180, 90), Callback = masterTriggerOilTree },
+				{ Name = "AbilityRButton", Text = "Abil R", X = 0.67, Color = Color3.fromRGB(100, 160, 255), Callback = masterTriggerAbilityR },
+				{ Name = "JaronaButton", Text = "Jarona", X = 0.58, Color = Color3.fromRGB(255, 210, 60), Callback = masterTriggerJarona },
+				{ Name = "ZigZagButton", Text = "Zig Zag", X = 0.49, Color = Color3.fromRGB(255, 145, 50), Callback = masterTriggerZigZag },
+				{ Name = "DaveButton", Text = "Dave", X = 0.40, Color = Color3.fromRGB(190, 120, 255), Callback = masterTriggerDaveSmash },
+			}
+
+			for _, cfg in ipairs(buttons) do
+				local btn = Instance.new("TextButton")
+				btn.Name = cfg.Name
+				btn.Size = UDim2.new(0, 46, 0, 46)
+				btn.Position = UDim2.new(cfg.X, 0, 0.68, 0)
+				btn.BackgroundColor3 = cfg.Color
+				btn.BackgroundTransparency = 0.4
+				btn.Text = cfg.Text
+				btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+				btn.TextSize = 11
+				btn.Font = Enum.Font.SourceSansBold
+				btn.Parent = mobileSlapGUI
+
+				local corner = Instance.new("UICorner")
+				corner.CornerRadius = UDim.new(1, 0)
+				corner.Parent = btn
+
+				btn.MouseButton1Click:Connect(function()
+					if IsTinyZainEquipped() then cfg.Callback() end
+				end)
+
+				if cfg.Name == "OilTreeButton" then oilTreeButtonRef = btn
+				elseif cfg.Name == "AbilityRButton" then abilityRButtonRef = btn
+				elseif cfg.Name == "JaronaButton" then jaronaButtonRef = btn
+				elseif cfg.Name == "ZigZagButton" then zigZagButtonRef = btn
+				elseif cfg.Name == "DaveButton" then daveButtonRef = btn
+				end
+			end
+		else
+			oilTreeButtonRef = mobileSlapGUI:FindFirstChild("OilTreeButton")
+			abilityRButtonRef = mobileSlapGUI:FindFirstChild("AbilityRButton")
+			jaronaButtonRef = mobileSlapGUI:FindFirstChild("JaronaButton")
+			zigZagButtonRef = mobileSlapGUI:FindFirstChild("ZigZagButton")
+			daveButtonRef = mobileSlapGUI:FindFirstChild("DaveButton")
+		end
+
+		SetAbilityVisibility(IsTinyZainEquipped())
+
+		UserInputService.InputBegan:Connect(function(input, gameProcessed)
+			if not gameProcessed and input.UserInputType == Enum.UserInputType.MouseButton1 and IsTinyZainEquipped() then
+				masterTriggerSlap()
+			end
+		end)
+	end
+end
+
+task.spawn(function()
+	pcall(function()
+		local _, glove, stand = RecreateStorageModel(
+			"TinyZainStorageModel",
+			Workspace.Lobby.Extended,
+			Workspace.Lobby.GloveStands.Extended,
+			STAND_OFFSETS.TinyZain
+		)
+
+		glove.Material = Enum.Material.Neon
+		glove.Color = YELLOW_STAND_COLOR
+		glove.Name = "Tiny Zain's Revenge"
+		stand.Name = "Stand"
+
+		CustomizeStandBanner(stand, {
+			NameText = "Tiny Zain's Revenge",
+			PowerText = "Power: inf",
+			SpeedText = "Speed: inf",
+			AbilityText = "Abilitys: Fake Slap,Ground Slam 1,Ground Slam 2,Oil Tree,Ability R,Jarona,Zig Zag Combo,Dave Smash,Inf Mana",
+			AbilityTypeText = "CLICK BUTTONS TO USE",
+			RequirementText = "Requirement: inf",
+			Font = Enum.Font.Code,
+		})
+
+		local h = Instance.new("Highlight", glove)
+		h.FillColor = YELLOW_STAND_COLOR
+		h.OutlineTransparency = 1
+
+		local click = Instance.new("ClickDetector", glove)
+		local unlocked = plr:WaitForChild("_unlockedGloves"):WaitForChild("Marewarder").Value
+
+		click.MouseClick:Connect(function()
+			if unlocked then
+				FireNetworkGlove("Marewarder", "{388eb21b-b296-4fc6-87dd-5c9884a70c6d}")
+				task.spawn(function()
+					task.wait(0.8)
+					ForceLeaderboardGloveName("Tiny Zain's Revenge")
+					if plr.Character then
+						SetupMovesetForCharacter(plr.Character)
+					else
+						SyncInventoryVisuals()
+					end
+				end)
+				PlayEquipFeedback(glove, true)
+			else
+				PlayEquipFeedback(glove, false)
+			end
+		end)
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- 2. CHEEKY REVIVAL STAND ("Cheeky" + GHOST DEACTIVATE 2s BEFORE E + AUTO HOLD + R BUTTON)
+--------------------------------------------------------------------------------
+
+local CHEEKY_INVENTORY_NAME = "Cheeky"
+local CHEEKY_TOOLTIP = "he is ball"
+local cheekyButtonInitialized = false
+local cheekyRButtonRef = nil
+
+local function IsCheekyActive()
+	local stat = GetGloveStat()
+	if stat and stat.Value == CHEEKY_INVENTORY_NAME then
+		return true
+	end
+	local char = plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and item.Name == CHEEKY_INVENTORY_NAME then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function SyncCheekyIdentity()
+	SyncCustomGloveIdentity(CHEEKY_INVENTORY_NAME, CHEEKY_TOOLTIP)
+	if cheekyRButtonRef then
+		cheekyRButtonRef.Visible = IsCheekyActive()
+	end
+end
+
+local function HoldCheekyInHand()
+	EquipInventoryGlove(CHEEKY_INVENTORY_NAME, "MR", CHEEKY_TOOLTIP)
+	ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
+	SyncCheekyIdentity()
+end
+
+local function TriggerCheekySelfKnockback()
+	if not IsCheekyActive() then return end
+	pcall(function()
+		ReplicatedStorage.SelfKnockback:FireServer({
+			Force = 1000,
+			Direction = Vector3.new(0, 1000, 0),
+		})
+	end)
+	ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
+	SyncCheekyIdentity()
+end
+
+local function EnsureCheekyRButton()
+	if cheekyButtonInitialized then
+		SyncCheekyIdentity()
+		return
+	end
+	cheekyButtonInitialized = true
+
+	local guiParent = CoreGui:FindFirstChild("CoreGui") or plr:WaitForChild("PlayerGui")
+	local cheekyGui = guiParent:FindFirstChild("CheekyAbilityGUI")
+	if not cheekyGui then
+		cheekyGui = Instance.new("ScreenGui")
+		cheekyGui.Name = "CheekyAbilityGUI"
+		cheekyGui.ResetOnSpawn = false
+		cheekyGui.Parent = guiParent
+	end
+
+	cheekyRButtonRef = cheekyGui:FindFirstChild("CheekyRButton")
+	if not cheekyRButtonRef then
+		local btn = Instance.new("TextButton")
+		btn.Name = "CheekyRButton"
+		btn.Size = UDim2.new(0, 46, 0, 46)
+		btn.Position = UDim2.new(0.85, 0, 0.56, 0)
+		btn.BackgroundColor3 = Color3.fromRGB(220, 45, 35)
+		btn.BackgroundTransparency = 0.35
+		btn.Text = "R"
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.TextSize = 14
+		btn.Font = Enum.Font.Arcade
+		btn.Parent = cheekyGui
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			TriggerCheekySelfKnockback()
+		end)
+
+		cheekyRButtonRef = btn
+	end
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not gameProcessed and input.KeyCode == Enum.KeyCode.R and IsCheekyActive() then
+			TriggerCheekySelfKnockback()
+		end
+	end)
+
+	SyncCheekyIdentity()
+end
+
+EnsureCheekyRButton()
+
+task.spawn(function()
+	pcall(function()
+		local model, glove, stand = RecreateStorageModel(
+			"CheekyRevivalStorageModel",
+			Workspace.Lobby["Guardian Angel"],
+			Workspace.Lobby.GloveStands["Guardian Angel"],
+			STAND_OFFSETS.CheekyRevival
+		)
+		glove.Name = CHEEKY_INVENTORY_NAME
+		stand.Name = "Stand"
+
+		ApplyStandVisualTheme(model, glove, stand, {
+			GloveColor = Color3.fromRGB(102, 148, 152),
+			GloveMaterial = Enum.Material.SmoothPlastic,
+			PedestalColor = Color3.fromRGB(238, 238, 236),
+			PedestalMaterial = Enum.Material.SmoothPlastic,
+		})
+		ApplyCheekyStandAppearance(glove, stand)
+
+		CustomizeStandBanner(stand, {
+			NameText = "CHEEKY",
+			PowerText = "POWER: 52",
+			SpeedText = "SPEED: 16",
+			AbilityText = "ABILITY: SZEMTELEN MANÓ",
+			AbilityTypeText = "PRESS E TO USE",
+			RequirementText = "3000",
+			Font = Enum.Font.Arcade,
+			TextColor = Color3.fromRGB(165, 25, 25),
+		})
+
+		local click = Instance.new("ClickDetector", glove)
+		local unlocked = plr:WaitForChild("_unlockedGloves"):WaitForChild("Guardian Angel").Value
+
+		click.MouseClick:Connect(function()
+			if unlocked then
+				FireNetworkGlove("Guardian Angel", "{c32cedb8-98bf-4bd4-be08-1b43a4c84a29}")
+				ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
+				EnsureCheekyRButton()
+
+				task.spawn(function()
+					task.wait(0.5)
+					pcall(function() ReplicatedStorage.GeneralAbility:FireServer(plr) end)
+					task.wait(0.8)
+					ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
+					SyncCheekyIdentity()
+
+					task.wait(0.5)
+					FireNetworkGlove("MR", "{a14865fc-b206-4355-9f35-41b29d34f5af}")
+					task.wait(0.8)
+					ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
+					SyncCheekyIdentity()
+
+					-- Press E and immediately hold the glove in inventory
+					TriggerAbilityKeyE()
+					task.wait(0.2)
+					HoldCheekyInHand()
+
+					task.wait(0.5)
+					pcall(function()
+						local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+						if hrp then hrp.CFrame = TELEPORT_CF end
+					end)
+
+					-- Wait 3s after teleport, fire Ghostinvisibilitydeactivated 2s before pressing E
+					task.wait(3)
+					pcall(function()
+						ReplicatedStorage.Ghostinvisibilitydeactivated:FireServer()
+					end)
+					task.wait(2)
+
+					TriggerAbilityKeyE()
+					task.wait(0.2)
+					HoldCheekyInHand()
+					task.wait(0.2)
+
+					local respawnConn = plr.CharacterAdded:Once(function(newChar)
+						newChar:WaitForChild("Humanoid")
+						task.wait(0.5)
+						HoldCheekyInHand()
+					end)
+
+					pcall(function() plr.Reset:FireServer() end)
+					task.wait(0.8)
+					HoldCheekyInHand()
+
+					task.delay(6, function()
+						if respawnConn and respawnConn.Connected then
+							respawnConn:Disconnect()
+						end
+					end)
+				end)
+
+				PlayEquipFeedback(glove, true)
+			else
+				PlayEquipFeedback(glove, false)
+			end
+		end)
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- 3. WALKING MEGAROCK STAND ("King Sbeve" + "GO MY SBEVELINGS")
+--------------------------------------------------------------------------------
+
+local KING_SBEVE_INVENTORY_NAME = "King Sbeve"
+local KING_SBEVE_TOOLTIP = "GO MY SBEVELINGS"
+
+local function SyncKingSbeveIdentity()
+	SyncCustomGloveIdentity(KING_SBEVE_INVENTORY_NAME, KING_SBEVE_TOOLTIP)
+end
+
+task.spawn(function()
+	pcall(function()
+		local model, glove, stand = RecreateStorageModel(
+			"WalkingMegarockStorageModel",
+			Workspace.Lobby["Guardian Angel"],
+			Workspace.Lobby.GloveStands["Guardian Angel"],
+			STAND_OFFSETS.WalkingMegarock
+		)
+		glove.Name = KING_SBEVE_INVENTORY_NAME
+		stand.Name = "Stand"
+
+		ApplyStandVisualTheme(model, glove, stand, {
+			GloveColor = Color3.fromRGB(235, 195, 65),
+			GloveMaterial = Enum.Material.SmoothPlastic,
+			PedestalColor = Color3.fromRGB(215, 205, 175),
+			PedestalMaterial = Enum.Material.SmoothPlastic,
+			HighlightColor = Color3.fromRGB(255, 215, 70),
+			HighlightFillColor = Color3.fromRGB(235, 195, 65),
+			FillTransparency = 0.45,
+			OutlineTransparency = 0.05,
+			PointLightColor = Color3.fromRGB(255, 215, 70),
+			LightBrightness = 1.6,
+			LightRange = 9,
+		})
+
+		CustomizeStandBanner(stand, {
+			NameText = "King Sbeve",
+			PowerText = "Power: inf",
+			SpeedText = "Speed: inf",
+			AbilityText = "Ability: Walking Megarock",
+			AbilityTypeText = "KING SBEVE",
+			RequirementText = "King Sbeve",
+			Font = Enum.Font.Code,
+			TextColor = Color3.fromRGB(255, 215, 70),
+		})
+
+		local click = Instance.new("ClickDetector", glove)
+		local unlocked = plr:WaitForChild("_unlockedGloves"):WaitForChild("Guardian Angel").Value
+
+		click.MouseClick:Connect(function()
+			if unlocked then
+				FireNetworkGlove("Guardian Angel", "{c32cedb8-98bf-4bd4-be08-1b43a4c84a29}")
+				ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+
+				task.spawn(function()
+					task.wait(0.5)
+					pcall(function() ReplicatedStorage.GeneralAbility:FireServer(plr) end)
+					task.wait(0.8)
+					ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+					SyncKingSbeveIdentity()
+
+					task.wait(0.5)
+					FireNetworkGlove("MEGAROCK", "{b31858c1-d169-4aa1-88fc-66b0eefb30c8}")
+					task.wait(0.8)
+					ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+					SyncKingSbeveIdentity()
+
+					task.wait(0.5)
+					pcall(function()
+						local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+						if hrp then hrp.CFrame = TELEPORT_CF end
+					end)
+
+					task.wait(2)
+					pcall(function()
+						plr.Reset:FireServer()
+						ReplicatedStorage.Rockmode:FireServer()
+					end)
+					task.wait(0.8)
+					ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+					SyncKingSbeveIdentity()
+				end)
+
+				PlayEquipFeedback(glove, true)
+			else
+				PlayEquipFeedback(glove, false)
+			end
+		end)
+	end)
+end)
+
+--------------------------------------------------------------------------------
+-- SHARED INVENTORY & CHARACTER LISTENERS
+--------------------------------------------------------------------------------
+
+local function SyncAllIdentities()
+	SyncInventoryVisuals()
+	SyncCheekyIdentity()
+	SyncKingSbeveIdentity()
+end
+
+local function onCharacterAdded(char)
+	char.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then
+			ApplyCustomToolVisuals(child)
+			SyncCheekyIdentity()
+			SyncKingSbeveIdentity()
+		end
+	end)
+	ResetR6Joints()
+	task.wait(0.6)
+	SetupMovesetForCharacter(char)
+	SyncAllIdentities()
+end
+
+if plr.Character then
+	task.spawn(onCharacterAdded, plr.Character)
+end
+plr.CharacterAdded:Connect(onCharacterAdded)
+
+plr:WaitForChild("Backpack").ChildAdded:Connect(function(child)
+	if child:IsA("Tool") then
+		ApplyCustomToolVisuals(child)
+		SyncCheekyIdentity()
+		SyncKingSbeveIdentity()
+	end
+end)
+SyncAllIdentities()
+
+GetGloveStat().Changed:Connect(function(newGlove)
+	if newGlove ~= "Tiny Zain's Revenge" then
+		CleanupMoveset()
+	elseif plr.Character then
+		SetupMovesetForCharacter(plr.Character)
+	else
+		SyncInventoryVisuals()
+	end
+	SyncCheekyIdentity()
+	SyncKingSbeveIdentity()
+end)
