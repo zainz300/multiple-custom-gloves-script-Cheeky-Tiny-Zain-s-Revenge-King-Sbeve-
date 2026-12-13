@@ -11,6 +11,9 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local plr = Players.LocalPlayer
 local leaderstats = plr:WaitForChild("leaderstats")
 
+local RADIO_EQUIP_GUID = "{a9d1ddf7-144d-424e-911c-2ec4588cc437}"
+local CHEEKY_RADIO_SONG_ID = "9133795425"
+
 local function GetGloveStat()
 	return leaderstats:FindFirstChild("Glove") or leaderstats:WaitForChild("Glove")
 end
@@ -218,7 +221,6 @@ local function ApplyCheekyStandAppearance(glove, stand)
 			end
 		end
 
-		-- Front and Back faces rotated 180 degrees, explicitly adorneed to the part
 		local targetFaces = {
 			Enum.NormalId.Front,
 			Enum.NormalId.Back,
@@ -273,8 +275,16 @@ local function ApplyCheekyStandAppearance(glove, stand)
 	end
 end
 
+local function IsRadioTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	if tool:GetAttribute("IsCheekyRadio") == true then return true end
+	local lowerName = string.lower(tool.Name)
+	return lowerName:find("radio") ~= nil or lowerName:find("cheeky") ~= nil
+end
+
 local function ApplyToolIdentityToItem(tool, gloveName, toolTip)
 	if not tool or not tool:IsA("Tool") then return end
+	if IsRadioTool(tool) then return end
 	tool.Name = gloveName
 	if toolTip then
 		tool.ToolTip = toolTip
@@ -288,7 +298,7 @@ local function SyncCustomGloveIdentity(displayGloveName, toolTip)
 	local backpack = plr:FindFirstChild("Backpack")
 	if backpack then
 		for _, item in ipairs(backpack:GetChildren()) do
-			if item:IsA("Tool") then
+			if item:IsA("Tool") and not IsRadioTool(item) then
 				ApplyToolIdentityToItem(item, displayGloveName, toolTip)
 			end
 		end
@@ -297,7 +307,7 @@ local function SyncCustomGloveIdentity(displayGloveName, toolTip)
 	local char = plr.Character
 	if char then
 		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") then
+			if item:IsA("Tool") and not IsRadioTool(item) then
 				ApplyToolIdentityToItem(item, displayGloveName, toolTip)
 			end
 		end
@@ -311,7 +321,7 @@ local function EquipInventoryGlove(displayGloveName, fallbackToolName, toolTip)
 	if not char or not hum then return false end
 
 	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") then
+		if item:IsA("Tool") and not IsRadioTool(item) then
 			ApplyToolIdentityToItem(item, displayGloveName, toolTip)
 			return true
 		end
@@ -321,7 +331,7 @@ local function EquipInventoryGlove(displayGloveName, fallbackToolName, toolTip)
 
 	local targetTool = nil
 	for _, item in ipairs(backpack:GetChildren()) do
-		if item:IsA("Tool") then
+		if item:IsA("Tool") and not IsRadioTool(item) then
 			if item.Name == displayGloveName or (fallbackToolName and item.Name == fallbackToolName) then
 				targetTool = item
 				break
@@ -511,6 +521,7 @@ end
 
 local function ApplyCustomToolVisuals(tool)
 	if not tool or not tool:IsA("Tool") then return end
+	if IsRadioTool(tool) then return end
 	if not IsTinyZainEquipped() then
 		for _, desc in ipairs(tool:GetDescendants()) do
 			if desc:IsA("BasePart") then
@@ -2093,13 +2104,16 @@ task.spawn(function()
 end)
 
 --------------------------------------------------------------------------------
--- 2. CHEEKY REVIVAL STAND ("Cheeky" + GHOST DEACTIVATE 2s BEFORE E + AUTO HOLD + R BUTTON)
+-- 2. CHEEKY REVIVAL STAND ("Cheeky" + RADIO AUTO-EQUIP & PLAY + R BUTTON)
 --------------------------------------------------------------------------------
 
 local CHEEKY_INVENTORY_NAME = "Cheeky"
 local CHEEKY_TOOLTIP = "he is ball"
 local cheekyButtonInitialized = false
 local cheekyRButtonRef = nil
+local lastRadioActionTime = 0
+local RADIO_ACTION_DEBOUNCE = 1.2
+local RADIO_AUTO_EQUIP_DELAY = 1
 
 local function IsCheekyActive()
 	local stat = GetGloveStat()
@@ -2109,7 +2123,7 @@ local function IsCheekyActive()
 	local char = plr.Character
 	if char then
 		for _, item in ipairs(char:GetChildren()) do
-			if item:IsA("Tool") and item.Name == CHEEKY_INVENTORY_NAME then
+			if item:IsA("Tool") and (item.Name == CHEEKY_INVENTORY_NAME or IsRadioTool(item)) then
 				return true
 			end
 		end
@@ -2117,10 +2131,141 @@ local function IsCheekyActive()
 	return false
 end
 
+local function FindRadioInInventory()
+	local backpack = plr:FindFirstChild("Backpack")
+	if backpack then
+		local tools = {}
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") then
+				table.insert(tools, item)
+			end
+		end
+		-- Slot 2 in inventory is the Radio
+		if tools[2] then
+			return tools[2], "Backpack"
+		end
+		for _, item in ipairs(tools) do
+			if IsRadioTool(item) then
+				return item, "Backpack"
+			end
+		end
+	end
+
+	local char = plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and IsRadioTool(item) then
+				return item, "Character"
+			end
+		end
+	end
+
+	return nil, nil
+end
+
+local function ApplyCheekyRadioVisual(radioTool)
+	if not radioTool or not radioTool:IsA("Tool") then return end
+	radioTool:SetAttribute("IsCheekyRadio", true)
+	if IsCheekyActive() then
+		radioTool.Name = CHEEKY_INVENTORY_NAME
+		radioTool.ToolTip = CHEEKY_TOOLTIP
+	end
+end
+
+local function EquipAndPlayCheekyRadio(forceRun)
+	if not IsCheekyActive() then return false end
+	local radioTool, location = FindRadioInInventory()
+	if not radioTool then return false end
+
+	ApplyCheekyRadioVisual(radioTool)
+
+	if not forceRun and (tick() - lastRadioActionTime) < RADIO_ACTION_DEBOUNCE then
+		return true
+	end
+	lastRadioActionTime = tick()
+
+	task.spawn(function()
+		task.wait(RADIO_AUTO_EQUIP_DELAY)
+		if not IsCheekyActive() then return end
+
+		local currentTool, currentLocation = FindRadioInInventory()
+		local targetTool = (currentTool and currentTool.Parent) and currentTool or (radioTool and radioTool.Parent and radioTool or nil)
+		if not targetTool then return end
+
+		ApplyCheekyRadioVisual(targetTool)
+
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if char and hum and (currentLocation == "Backpack" or targetTool.Parent ~= char) then
+			local equipped = pcall(function()
+				hum:EquipTool(targetTool)
+			end)
+			if not equipped or targetTool.Parent ~= char then
+				pcall(function()
+					targetTool.Parent = char
+				end)
+			end
+		end
+
+		pcall(function()
+			local networkFolder = ReplicatedStorage:FindFirstChild("_NETWORK")
+			local equipRemote = networkFolder and networkFolder:FindFirstChild(RADIO_EQUIP_GUID)
+			if equipRemote then
+				equipRemote:FireServer()
+			end
+		end)
+
+		task.wait(0.15)
+
+		pcall(function()
+			local radioPlayRemote = ReplicatedStorage:FindFirstChild("RadioPlay")
+			if radioPlayRemote then
+				local args = {
+					[1] = CHEEKY_RADIO_SONG_ID
+				}
+				radioPlayRemote:FireServer(unpack(args))
+			end
+		end)
+	end)
+
+	return true
+end
+
 local function SyncCheekyIdentity()
 	SyncCustomGloveIdentity(CHEEKY_INVENTORY_NAME, CHEEKY_TOOLTIP)
+
+	local backpack = plr:FindFirstChild("Backpack")
+	if backpack then
+		local tools = {}
+		for _, item in ipairs(backpack:GetChildren()) do
+			if item:IsA("Tool") then
+				table.insert(tools, item)
+			end
+		end
+		if tools[2] and IsCheekyActive() then
+			ApplyCheekyRadioVisual(tools[2])
+		end
+		for _, item in ipairs(tools) do
+			if IsRadioTool(item) and IsCheekyActive() then
+				ApplyCheekyRadioVisual(item)
+			end
+		end
+	end
+
+	local char = plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and IsRadioTool(item) and IsCheekyActive() then
+				ApplyCheekyRadioVisual(item)
+			end
+		end
+	end
+
 	if cheekyRButtonRef then
 		cheekyRButtonRef.Visible = IsCheekyActive()
+	end
+	if IsCheekyActive() then
+		EquipAndPlayCheekyRadio(false)
 	end
 end
 
@@ -2139,7 +2284,10 @@ local function TriggerCheekySelfKnockback()
 		})
 	end)
 	ForceLeaderboardGloveName(CHEEKY_INVENTORY_NAME)
-	SyncCheekyIdentity()
+	SyncCustomGloveIdentity(CHEEKY_INVENTORY_NAME, CHEEKY_TOOLTIP)
+	if cheekyRButtonRef then
+		cheekyRButtonRef.Visible = IsCheekyActive()
+	end
 end
 
 local function EnsureCheekyRButton()
@@ -2163,7 +2311,7 @@ local function EnsureCheekyRButton()
 		local btn = Instance.new("TextButton")
 		btn.Name = "CheekyRButton"
 		btn.Size = UDim2.new(0, 46, 0, 46)
-		btn.Position = UDim2.new(0.85, 0, 0.56, 0)
+		btn.Position = UDim2.new(0.79, 0, 0.56, 0)
 		btn.BackgroundColor3 = Color3.fromRGB(220, 45, 35)
 		btn.BackgroundTransparency = 0.35
 		btn.Text = "R"
@@ -2295,15 +2443,104 @@ task.spawn(function()
 end)
 
 --------------------------------------------------------------------------------
--- 3. WALKING MEGAROCK STAND ("King Sbeve" + "GO MY SBEVELINGS")
+-- 3. WALKING MEGAROCK STAND ("King Sbeve" + "GO MY SBEVELINGS" + R BUTTON)
 --------------------------------------------------------------------------------
 
 local KING_SBEVE_INVENTORY_NAME = "King Sbeve"
 local KING_SBEVE_TOOLTIP = "GO MY SBEVELINGS"
+local KING_SBEVE_R_FORCE = (1000 / 2) - 400 + 100
+local kingSbeveButtonInitialized = false
+local kingSbeveRButtonRef = nil
+
+local function IsKingSbeveActive()
+	local stat = GetGloveStat()
+	if stat and stat.Value == KING_SBEVE_INVENTORY_NAME then
+		return true
+	end
+	local char = plr.Character
+	if char then
+		for _, item in ipairs(char:GetChildren()) do
+			if item:IsA("Tool") and item.Name == KING_SBEVE_INVENTORY_NAME then
+				return true
+			end
+		end
+	end
+	return false
+end
 
 local function SyncKingSbeveIdentity()
 	SyncCustomGloveIdentity(KING_SBEVE_INVENTORY_NAME, KING_SBEVE_TOOLTIP)
+	if kingSbeveRButtonRef then
+		kingSbeveRButtonRef.Visible = IsKingSbeveActive()
+	end
 end
+
+local function TriggerKingSbeveSelfKnockback()
+	if not IsKingSbeveActive() then return end
+	pcall(function()
+		ReplicatedStorage.SelfKnockback:FireServer({
+			Force = KING_SBEVE_R_FORCE,
+			Direction = Vector3.new(0, KING_SBEVE_R_FORCE, 0),
+		})
+	end)
+	ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+	SyncCustomGloveIdentity(KING_SBEVE_INVENTORY_NAME, KING_SBEVE_TOOLTIP)
+	if kingSbeveRButtonRef then
+		kingSbeveRButtonRef.Visible = IsKingSbeveActive()
+	end
+end
+
+local function EnsureKingSbeveRButton()
+	if kingSbeveButtonInitialized then
+		SyncKingSbeveIdentity()
+		return
+	end
+	kingSbeveButtonInitialized = true
+
+	local guiParent = CoreGui:FindFirstChild("CoreGui") or plr:WaitForChild("PlayerGui")
+	local kingSbeveGui = guiParent:FindFirstChild("KingSbeveAbilityGUI")
+	if not kingSbeveGui then
+		kingSbeveGui = Instance.new("ScreenGui")
+		kingSbeveGui.Name = "KingSbeveAbilityGUI"
+		kingSbeveGui.ResetOnSpawn = false
+		kingSbeveGui.Parent = guiParent
+	end
+
+	kingSbeveRButtonRef = kingSbeveGui:FindFirstChild("KingSbeveRButton")
+	if not kingSbeveRButtonRef then
+		local btn = Instance.new("TextButton")
+		btn.Name = "KingSbeveRButton"
+		btn.Size = UDim2.new(0, 46, 0, 46)
+		btn.Position = UDim2.new(0.79, 0, 0.56, 0)
+		btn.BackgroundColor3 = Color3.fromRGB(235, 195, 65)
+		btn.BackgroundTransparency = 0.35
+		btn.Text = "R"
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.TextSize = 14
+		btn.Font = Enum.Font.Arcade
+		btn.Parent = kingSbeveGui
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = btn
+
+		btn.MouseButton1Click:Connect(function()
+			TriggerKingSbeveSelfKnockback()
+		end)
+
+		kingSbeveRButtonRef = btn
+	end
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if not gameProcessed and input.KeyCode == Enum.KeyCode.R and IsKingSbeveActive() then
+			TriggerKingSbeveSelfKnockback()
+		end
+	end)
+
+	SyncKingSbeveIdentity()
+end
+
+EnsureKingSbeveRButton()
 
 task.spawn(function()
 	pcall(function()
@@ -2348,6 +2585,7 @@ task.spawn(function()
 			if unlocked then
 				FireNetworkGlove("Guardian Angel", "{c32cedb8-98bf-4bd4-be08-1b43a4c84a29}")
 				ForceLeaderboardGloveName(KING_SBEVE_INVENTORY_NAME)
+				EnsureKingSbeveRButton()
 
 				task.spawn(function()
 					task.wait(0.5)
@@ -2402,6 +2640,9 @@ local function onCharacterAdded(char)
 			ApplyCustomToolVisuals(child)
 			SyncCheekyIdentity()
 			SyncKingSbeveIdentity()
+			if IsCheekyActive() and IsRadioTool(child) then
+				EquipAndPlayCheekyRadio(false)
+			end
 		end
 	end)
 	ResetR6Joints()
@@ -2420,6 +2661,9 @@ plr:WaitForChild("Backpack").ChildAdded:Connect(function(child)
 		ApplyCustomToolVisuals(child)
 		SyncCheekyIdentity()
 		SyncKingSbeveIdentity()
+		if IsCheekyActive() and IsRadioTool(child) then
+			EquipAndPlayCheekyRadio(false)
+		end
 	end
 end)
 SyncAllIdentities()
